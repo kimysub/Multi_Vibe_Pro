@@ -1,0 +1,27 @@
+/* Full-window terminal surface. Multi-pane tiling layout arrives in W7. */
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background-color: #1e1e1e;
+  overflow: hidden;
+}
+
+#terminal {
+  position: fixed;
+  inset: 0;
+  padding: 6px;
+  box-sizing: border-box;
+}
+
+/* xterm renders into #terminal; let it fill the viewport. */
+.xterm,
+.xterm-viewport,
+.xterm-screen {
+  height: 100% !important;
+}

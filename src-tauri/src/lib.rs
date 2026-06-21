@@ -1,0 +1,46 @@
+//! Multi Vibe Pro — Windows terminal app (Tauri 2 + Rust core + xterm.js frontend).
+//!
+//! Module map mirrors `.omc/plans/windows-port-plan.md` §2, porting the Mac/iOS
+//! app's architecture as design (not code):
+//!   - `session`  — the transport seam (≙ Swift `SessionHandle`): a `Session` trait
+//!                  with a local-PTY conformer today and an SSH conformer (W1).
+//!   - `ssh`      — russh engine + pool + TOFU handler + auth ladder (W1/W3, stubs).
+//!   - `hostkey`  — host-key Trust-On-First-Use store + verifier (ported, tested).
+//!   - `tmux`     — pure transparent-tmux command builders (ported, tested) + provisioner (W6).
+//!   - `model`    — pure `PaneLayout` split-tree (ported, tested) + catalog records.
+//!   - `catalog`  — local JSON catalog (replaces SwiftData; W7).
+//!   - `secrets`  — OS credential vault wrapper (keyring: Credential Manager / Keychain).
+//!   - `remote`   — one-shot SSH exec + SFTP for the tmux provisioner (W6, stubs).
+
+// Bootstrap scaffold: several modules are ported pure-logic or W1+ stubs whose
+// public items are exercised by tests / future milestones, not yet by the app.
+#![allow(dead_code)]
+
+mod commands;
+mod state;
+
+mod catalog;
+mod hostkey;
+mod model;
+mod remote;
+mod secrets;
+mod session;
+mod ssh;
+mod tmux;
+
+use state::AppState;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .manage(AppState::new())
+        .invoke_handler(tauri::generate_handler![
+            commands::spawn,
+            commands::write,
+            commands::resize,
+            commands::close,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

@@ -1,0 +1,75 @@
+# Multi Vibe Pro
+
+A Windows-first terminal & multi-pane "vibe-coding workstation" — the Windows
+counterpart of an existing iOS/iPadOS/macOS terminal app, rebuilt as an
+independent **Tauri 2 (Rust core + xterm.js frontend)** application.
+
+> **Status:** bootstrap (W0 foundation). The scaffold builds, the portable
+> pure-logic is ported with passing tests, and a minimal local-shell terminal
+> data path works end-to-end. SSH, tmux persistence, the SFTP provisioner,
+> multi-pane tiling, and packaging are the next milestones — see
+> [`docs/windows-port-plan.md`](docs/windows-port-plan.md) and [`TODO.md`](TODO.md).
+
+## What works today
+
+- **Tauri 2 app** (Vanilla-TS + Vite frontend) that builds on macOS (dev) and
+  targets Windows.
+- **Local shell terminal**: an xterm.js pane wired over a Tauri IPC `Channel` to
+  a Rust `portable-pty` session (ConPTY on Windows, forkpty on macOS/Linux).
+  Type, run commands, resize — output streams back as coalesced base64 batches.
+- **Ported pure logic, tested** (37 Rust tests): the `PaneLayout` split-tree
+  algebra, the transparent-tmux command builders (byte-exact), the tmux-id slug,
+  and the host-key Trust-On-First-Use store + verifier.
+- **Dependency set proven to compile**, including `russh` (pure-Rust `ring`
+  backend — no OpenSSL/libssh2/NASM on Windows MSVC), `portable-pty`, and
+  `russh-sftp`.
+
+## Tech stack
+
+| Layer | Choice |
+|---|---|
+| Shell / IPC | Tauri 2 (`tauri::ipc::Channel` for streaming) |
+| Terminal UI | xterm.js 6 + `addon-webgl` (DOM fallback) + `addon-fit` |
+| SSH (W1) | `russh` (`default-features=false, features=["ring"]`) |
+| Local PTY | `portable-pty` (ConPTY / forkpty) |
+| SFTP (W6) | `russh-sftp` |
+| Secrets (W1) | `keyring` → Windows Credential Manager / macOS Keychain |
+| Catalog | local JSON (serde) — no cross-device sync in v1 |
+
+## Prerequisites
+
+- [Rust](https://rustup.rs/) (stable) and Node.js 20+.
+- Tauri 2 system deps for your OS — see <https://v2.tauri.app/start/prerequisites/>.
+  (Windows: WebView2 runtime + the MSVC build tools.)
+
+## Develop & build
+
+```bash
+npm install                 # frontend deps
+npm run tauri dev           # run the app (hot-reload frontend)
+npm run build               # type-check + build the frontend bundle
+cd src-tauri && cargo test  # Rust core: build + run the ported-logic + PTY tests
+npm run tauri build         # produce a desktop bundle (NSIS installer on Windows — W8)
+```
+
+## Project structure
+
+```
+src/                 xterm.js frontend (term/pane.ts = the pane; main.ts = bootstrap)
+src-tauri/src/
+  session/           the Session seam + local-PTY session (portable-pty)
+  commands.rs        Tauri IPC: spawn / write / resize / close
+  state.rs           multi-session registry (AtomicU32 ids)
+  ssh/               russh engine (W1, stubs)
+  hostkey/           host-key TOFU store + verifier (ported, tested)
+  tmux/              transparent-tmux command builders (ported, tested)
+  remote/            one-shot exec + SFTP provisioner (W6, stubs)
+  model/             PaneLayout split-tree (ported, tested) + catalog records
+  catalog/           local JSON catalog (replaces SwiftData)
+  secrets/           OS credential vault wrapper (W1 stub)
+docs/windows-port-plan.md   the full milestone plan (W0–W8) + ADR
+```
+
+## License
+
+TBD.
