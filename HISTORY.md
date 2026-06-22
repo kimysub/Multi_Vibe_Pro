@@ -2,6 +2,70 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-22 — W9: workstation UI chrome (left sidebar + pane toolbar + right file/git panel)
+- **Why**: the Windows app previously rendered ONLY a bare pane-tiling area (single
+  `#terminal` div) — no sidebar, no toolbar, no file panel — so it looked nothing like
+  the Mac NavigationSplitView workstation. W0–W7 built the ENGINE; W9 builds the chrome.
+- **Shell** (`index.html`/`main.ts`/`styles.css`): a 3-region CSS grid — LEFT `#sidebar` |
+  CENTER (`#toolbar` + the existing `#terminal` tiling) | RIGHT collapsible `#file-panel`.
+  The W7 tiling is unchanged inside CENTER (panes keyed by session id; re-layout/toggle
+  never recreates a live pane → no reconnect).
+- **Left sidebar** (`src/ui/{sidebar,catalogStore,projectMutations}.ts`): project list →
+  per-project sessions + ToDos; "+ Local shell"; a "New connection" form (host/port/user/
+  working-dir + auth password|key-PEM) that creates a project, persists via `save_catalog`,
+  opens a `kind=ssh` session. SSH secrets stay IN-MEMORY only (never persisted).
+- **Toolbar** (`src/ui/toolbar.ts`): visible Split │ / Split — / New / Close / Zoom / Files
+  buttons driving the SAME `WorkstationCommands` the Ctrl+Alt chords use — fixes the
+  keyboard-only discoverability of multi-pane.
+- **Right file/git panel** (`src/filepanel/*`): Status/Diff/File tabs for the focused SSH
+  session via `git_status`/`git_diff`/`read_remote_file`; CodeMirror 6 read-only viewer
+  (over Monaco — avoids Vite worker-bundling breakage; grammars lazy-loaded); focus-tracked;
+  degrades to an empty state for local/no-focus.
+- **Graceful degradation**: every Tauri touchpoint guarded by `isTauriAvailable()`, so the
+  full shell renders in a plain browser — Playwright-verified (sidebar+toolbar+panel, 0 errors).
+- **P0 fix (architect-caught + re-approved)**: the W9-4 commands first took a single
+  wrapper-struct arg, which Tauri binds as `{ params: {...} }` while the frontend sent
+  `{ ssh, cwd }` top-level → live calls would have rejected at runtime. Fixed to NAMED args
+  (`ssh`/`cwd`/`path`) matching the frontend + the `spawn`/`save_catalog` convention.
+- **Deliberate non-goal**: multiple OS windows (single-window tiling stays). Editor is
+  read-only; live remote git/SFTP is the on-device gate.
+- **Gates**: `cargo test` 99/0 · `cargo build` 0 warnings · pure-Rust · `npm run build` green ·
+  `npm run test:unit` 42/42 · Playwright screenshots `scratchpad/w9-shell.png` + `w9-filepanel.png`.
+
+## 2026-06-22 — W9-3: workstation backend (catalog ToDos + git/file commands)
+- **`model/mod.rs`**: new `ToDoItem { id: String, text: String, done: bool }`
+  (serde) and `Project.todos: Vec<ToDoItem>` with `#[serde(default)]` so pre-W9
+  catalogs (no `todos` key) still load as an empty list. Frontend persists ToDos
+  via the existing `load_catalog`/`save_catalog` — no new command.
+- **`catalog/mod.rs`**: extended the contract round-trip test to carry/assert
+  `todos` (`{ id, text, done }` field names survive both ways); added a
+  `pre_w9_catalog_without_todos_loads_with_empty_list` backward-compat test.
+- **`remote/git.rs`** (NEW, PURE): `status_command(cwd)` →
+  `cd '<cwd>' && LANG=C git --no-pager status --porcelain=v2 --branch | head -c 200000`;
+  `diff_command(cwd, path?)` →
+  `cd '<cwd>' && LANG=C git -c color.ui=false --no-pager diff [-- '<path>'] | head -c 200000`.
+  PAGER-DEFEAT invariant (from the Mac `GitParsers`): git over a PTY must use
+  `--no-pager` AND pipe through `head` (non-tty stdout) or it launches `less` and
+  hangs/garbles. cwd/path single-quoted (`'\''` escaping) against injection. The
+  command strings + quoting + cap are unit-tested (5 tests); the live exec is the
+  on-device gate.
+- **`remote/file_transfer.rs`**: added `read(path, max_bytes) -> Vec<u8>` — opens
+  the SFTP subsystem on a throwaway pooled channel, `sftp.open(path)` (read-only),
+  then `file.take(max_bytes).read_to_end(..)` so an oversized file is truncated to
+  a bounded prefix rather than fully buffered. NOT a shell `cat` — russh-sftp.
+- **`commands.rs`** + **`lib.rs`**: three new Tauri commands, registered in the
+  invoke handler. `git_status({ ssh, cwd })` / `git_diff({ ssh, cwd, path? })` run
+  the pure builders over the W6 `RemoteCommandRunner` (one-shot exec on the pool —
+  NO persistent shell). `read_remote_file({ ssh, path })` reads via
+  `RemoteFileTransfer::read` (512 KB cap) and returns UTF-8-lossy `String`. The
+  `ssh` object reuses the `SshSpawnParams`/`SshAuth` shape
+  (host/port/username/auth: password|key) — the SHARED IPC contract for the
+  later frontend agent. A `resolve_auth` helper shares the PEM-import path.
+- **Verify**: `cargo test` 99 passed / 0 failed (93 baseline + 6 new). `cargo build`
+  0 warnings. `cargo tree` has no openssl-sys/aws-lc/libssh2-sys. Touched only
+  `src-tauri/`; `npm run build` errors are entirely in the parallel agent's
+  in-flight `src/` edits, unrelated to this backend work.
+
 ## 2026-06-22 — W6: tmux SFTP provisioner (Mac parity)
 - **`remote/command_runner.rs`** (≙ Swift `RemoteCommandRunner`): one-shot exec
   over a THROWAWAY session channel on the shared W3 pool — `channel.exec` then

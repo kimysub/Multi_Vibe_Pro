@@ -52,6 +52,16 @@ interface WorkstationDeps {
   persist: (layout: PaneLayout, focusedId: string | null, fontSize: number) => void;
 }
 
+/** Public chord-equivalent commands the toolbar buttons route through (so the
+ *  visible toolbar and the Ctrl+Alt chords share ONE code path). */
+export interface WorkstationCommands {
+  splitHorizontal(): void;
+  splitVertical(): void;
+  newPane(): void;
+  closePane(): void;
+  zoom(): void;
+}
+
 export class Workstation {
   private readonly root: HTMLElement;
   private readonly router: PaneRouter;
@@ -245,16 +255,16 @@ export class Workstation {
         this.cycle(focused, false);
         break;
       case "split-horizontal":
-        this.split(focused, "horizontal");
+        this.splitHorizontal();
         break;
       case "split-vertical":
-        this.split(focused, "vertical");
+        this.splitVertical();
         break;
       case "zoom-toggle":
-        this.toggleZoom(focused);
+        this.zoom();
         break;
       case "close-pane":
-        this.closeWithConfirm(focused);
+        this.closePane();
         break;
       case "font-increase":
         this.adjustFont(+1);
@@ -288,19 +298,20 @@ export class Workstation {
     }
   }
 
-  private split(focused: string | null, forced: Axis | undefined): void {
-    if (focused === null) return;
+  private split(focused: string | null, forced: Axis | undefined, spawn?: SpawnConfig): string | null {
+    if (focused === null) return null;
     const focusedTile = this.lastTiles.find((t) => t.id === focused);
     const axis = splitAxis(forced, focusedTile?.rect);
     const newId = newSessionId();
     this.layout = splitting(this.layout, focused, axis, newId);
-    this.adoptPane(newId, this.makeSpawnConfig());
+    this.adoptPane(newId, spawn ?? this.makeSpawnConfig());
     // A new split exits zoom (the geometry changed meaningfully).
     this.zoomedId = null;
     this.relayout();
     this.router.focus(newId);
     this.panes.get(newId)?.focus();
     this.persistNow();
+    return newId;
   }
 
   private toggleZoom(focused: string | null): void {
@@ -319,10 +330,10 @@ export class Workstation {
     }
     const ok = window.confirm("Close this pane? The session will be terminated.");
     if (!ok) return;
-    this.closePane(focused);
+    this.removePane(focused);
   }
 
-  private closePane(sessionId: string): void {
+  private removePane(sessionId: string): void {
     const next = removing(this.layout, sessionId);
     if (next === null) return; // refuse to empty the tree
     this.layout = next;
@@ -340,6 +351,94 @@ export class Workstation {
     const fallback = this.router.focusedSessionId;
     if (fallback !== null) this.panes.get(fallback)?.focus();
     this.persistNow();
+  }
+
+  // MARK: - Public commands (shared by the toolbar + the keyboard chords)
+
+  /** Split the focused pane side-by-side (≙ Ctrl+Alt+D). */
+  splitHorizontal(): void {
+    this.split(this.router.focusedSessionId, "horizontal");
+  }
+
+  /** Split the focused pane stacked (≙ Ctrl+Alt+S). */
+  splitVertical(): void {
+    this.split(this.router.focusedSessionId, "vertical");
+  }
+
+  /** Open a brand-new pane by splitting the focused one along its long axis
+   *  (auto-orientation — the same default a chord-less split would pick). When
+   *  there is no focused pane yet (empty workstation), seed the first leaf. */
+  newPane(): void {
+    const focused = this.router.focusedSessionId;
+    if (focused === null) {
+      this.seedFirstPane(this.makeSpawnConfig());
+      return;
+    }
+    this.split(focused, undefined);
+  }
+
+  /** Close the focused pane (with the same confirm prompt as Ctrl+Alt+W). */
+  closePane(): void {
+    this.closeWithConfirm(this.router.focusedSessionId);
+  }
+
+  /** Toggle zoom on the focused pane (≙ Ctrl+Alt+Z). */
+  zoom(): void {
+    this.toggleZoom(this.router.focusedSessionId);
+  }
+
+  /**
+   * Open a session in the workstation with an explicit spawn config (used by
+   * the sidebar's "Local shell" / SSH connect). Splits the focused pane when
+   * one exists, otherwise seeds the first leaf. Returns the new session id.
+   */
+  openSession(spawn: SpawnConfig): string {
+    const focused = this.router.focusedSessionId;
+    if (focused === null) {
+      return this.seedFirstPane(spawn);
+    }
+    // `focused` is non-null here, so `split` always returns the new id.
+    return this.split(focused, undefined, spawn) ?? this.seedFirstPane(spawn);
+  }
+
+  /**
+   * Focus an already-live session by id, or open it (with `spawn`) if it is not
+   * yet adopted (e.g. selecting a persisted session whose pane is not mounted).
+   */
+  focusOrOpenSession(sessionId: string, spawn: SpawnConfig): void {
+    if (this.panes.has(sessionId)) {
+      if (this.zoomedId !== null && this.zoomedId !== sessionId) {
+        this.zoomedId = null;
+        this.relayout();
+      }
+      this.router.focus(sessionId);
+      this.panes.get(sessionId)?.focus();
+      return;
+    }
+    const focused = this.router.focusedSessionId;
+    if (focused === null) {
+      this.seedFirstPane(spawn, sessionId);
+      return;
+    }
+    this.layout = splitting(this.layout, focused, "horizontal", sessionId);
+    this.adoptPane(sessionId, spawn);
+    this.zoomedId = null;
+    this.relayout();
+    this.router.focus(sessionId);
+    this.panes.get(sessionId)?.focus();
+    this.persistNow();
+  }
+
+  /** Seed the very first leaf into an empty workstation (no focused pane yet). */
+  private seedFirstPane(spawn: SpawnConfig, id: string = newSessionId()): string {
+    this.layout = leaf(id);
+    this.adoptPane(id, spawn);
+    this.zoomedId = null;
+    this.relayout();
+    this.router.focus(id);
+    this.panes.get(id)?.focus();
+    this.persistNow();
+    return id;
   }
 
   private adjustFont(direction: number): void {
@@ -379,6 +478,13 @@ export class Workstation {
       this.router.focus(restore);
       this.panes.get(restore)?.focus();
     }
+  }
+
+  /** Look up the live pane for a session id (read-only; used by the file panel
+   *  to read the focused pane's spawn config). Returns null when not adopted. */
+  paneFor(sessionId: string | null): Pane | null {
+    if (sessionId === null) return null;
+    return this.panes.get(sessionId) ?? null;
   }
 
   get currentLayout(): PaneLayout {

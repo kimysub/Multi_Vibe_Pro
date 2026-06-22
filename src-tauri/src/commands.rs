@@ -203,6 +203,106 @@ pub async fn reap_session(state: State<'_, AppState>, params: ReapParams) -> Res
     Ok(())
 }
 
+/// Resolves an [`SshSpawnParams`] auth block into [`AuthParams`], importing a PEM
+/// key if needed. Shared by the W9 git/file commands (which reuse the spawn-params
+/// shape for their `ssh` object — host/port/username/auth — per the IPC contract).
+fn resolve_auth(auth: SshAuth) -> Result<AuthParams, String> {
+    Ok(match auth {
+        SshAuth::Password { password } => AuthParams::Password(password),
+        SshAuth::Key { pem, passphrase } => {
+            let key =
+                crate::secrets::key_store::import_openssh_private_key(&pem, passphrase.as_deref())
+                    .map_err(|e| e.to_string())?;
+            AuthParams::Key(key)
+        }
+    })
+}
+
+// The W9 git/file commands take NAMED args (ssh / cwd / path), NOT a single
+// wrapper struct: Tauri binds each invoke key to the command's PARAMETER name, so
+// the wire payload is `{ ssh, cwd[, path] }` (a lone struct arg would instead
+// require `{ params: {...} }`). `ssh` reuses the SshSpawnParams shape (its
+// spawn-only extras are `#[serde(default)]`, so the frontend sends a clean
+// `{ host, port, username, auth }`).
+
+/// Hard cap on a single remote file read (512 KB), to avoid pulling an enormous
+/// file over SFTP into the IPC channel. A larger file is truncated to this prefix.
+const READ_FILE_CAP_BYTES: usize = 512 * 1024;
+
+/// Builds a one-shot [`RemoteCommandRunner`](crate::remote::command_runner) from
+/// the params' SSH coordinates and the shared pool/store, runs `command`, and
+/// returns its output. Does NOT open a persistent shell — exec-only over a
+/// throwaway pooled channel (W9 deliverable #3).
+async fn run_git(state: &AppState, ssh: SshSpawnParams, command: String) -> Result<String, String> {
+    let auth = resolve_auth(ssh.auth)?;
+    let runner = crate::remote::command_runner::RemoteCommandRunner::new(
+        ssh.host,
+        ssh.port,
+        ssh.username,
+        auth,
+        state.pool().clone(),
+        state.known_hosts(),
+    );
+    runner.run(&command).await.map_err(|e| e.to_string())
+}
+
+/// `git status --porcelain=v2 --branch` in `cwd` over the W6 command runner (one-
+/// shot exec, no persistent shell). Returns the raw porcelain text for the
+/// frontend to parse. The command string is the pure-tested
+/// [`git::status_command`](crate::remote::git::status_command); the live exec is
+/// the on-device gate.
+#[tauri::command]
+pub async fn git_status(
+    state: State<'_, AppState>,
+    ssh: SshSpawnParams,
+    cwd: String,
+) -> Result<String, String> {
+    let command = crate::remote::git::status_command(&cwd);
+    run_git(&state, ssh, command).await
+}
+
+/// `git diff [-- <path>]` in `cwd` over the W6 command runner (one-shot exec).
+/// Returns the raw unified diff. The command string is the pure-tested
+/// [`git::diff_command`](crate::remote::git::diff_command) (pager-defeat + cap);
+/// the live exec is the on-device gate.
+#[tauri::command]
+pub async fn git_diff(
+    state: State<'_, AppState>,
+    ssh: SshSpawnParams,
+    cwd: String,
+    path: Option<String>,
+) -> Result<String, String> {
+    let command = crate::remote::git::diff_command(&cwd, path.as_deref());
+    run_git(&state, ssh, command).await
+}
+
+/// Reads a remote file over SFTP (russh-sftp, NOT a shell `cat`) and returns it as
+/// a UTF-8-lossy `String`, capped at [`READ_FILE_CAP_BYTES`]. Opens the file
+/// read-only on a throwaway pooled channel via
+/// [`RemoteFileTransfer::read`](crate::remote::file_transfer::RemoteFileTransfer::read);
+/// the live SFTP read is the on-device gate.
+#[tauri::command]
+pub async fn read_remote_file(
+    state: State<'_, AppState>,
+    ssh: SshSpawnParams,
+    path: String,
+) -> Result<String, String> {
+    let auth = resolve_auth(ssh.auth)?;
+    let transfer = crate::remote::file_transfer::RemoteFileTransfer::new(
+        ssh.host,
+        ssh.port,
+        ssh.username,
+        auth,
+        state.pool().clone(),
+        state.known_hosts(),
+    );
+    let bytes = transfer
+        .read(&path, READ_FILE_CAP_BYTES)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Loads the local project catalog (plan W7, ≙ the SwiftData store). The frontend
 /// owns the project list; this just reads `catalog.json` from the OS data dir,
 /// returning an empty catalog when the file is missing/unreadable.

@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::hostkey::known_hosts::KnownHostsStore;
 use crate::ssh::connection::AuthParams;
@@ -106,5 +106,46 @@ impl RemoteFileTransfer {
         let _ = sftp.close().await;
 
         Ok(())
+    }
+
+    /// Reads up to `max_bytes` of the remote file at `path` over SFTP and returns
+    /// the raw bytes (the W9 file-viewer READ path, ≙ the Swift transfer's read
+    /// side). Opens read-only, reads to EOF but capped at `max_bytes` so a huge
+    /// file can't balloon backend memory — the read stops once the cap is hit
+    /// (the result is then a prefix of the file). `path` is SFTP-relative
+    /// (home-relative on OpenSSH's sftp-server) unless absolute.
+    pub async fn read(&self, path: &str, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
+        let channel = self
+            .pool
+            .open_pane(
+                &self.host,
+                self.port,
+                &self.username,
+                self.auth.clone(),
+                self.store.clone(),
+            )
+            .await?;
+
+        channel.request_subsystem(true, "sftp").await?;
+        let sftp = SftpSession::new(channel.into_stream())
+            .await
+            .map_err(|e| anyhow::anyhow!("sftp subsystem open failed: {e}"))?;
+
+        let file = sftp
+            .open(path.to_string())
+            .await
+            .map_err(|e| anyhow::anyhow!("sftp open {path} failed: {e}"))?;
+
+        // `take` bounds the read at `max_bytes` so an oversized file is truncated
+        // rather than fully buffered. `+ 1` would let us detect truncation, but the
+        // viewer only needs a bounded prefix, so we read exactly up to the cap.
+        let mut buf = Vec::new();
+        file.take(max_bytes as u64)
+            .read_to_end(&mut buf)
+            .await
+            .map_err(|e| anyhow::anyhow!("sftp read {path} failed: {e}"))?;
+        let _ = sftp.close().await;
+
+        Ok(buf)
     }
 }

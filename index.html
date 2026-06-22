@@ -9,6 +9,15 @@
   </head>
 
   <body>
-    <div id="terminal"></div>
+    <!-- 3-region shell (plan W9-1): LEFT sidebar | CENTER (toolbar + tiling) |
+         RIGHT collapsible file panel (placeholder, filled by a later agent). -->
+    <div id="shell">
+      <aside id="sidebar"></aside>
+      <main id="center">
+        <div id="toolbar"></div>
+        <div id="terminal"></div>
+      </main>
+      <aside id="file-panel" hidden></aside>
+    </div>
   </body>
 </html>

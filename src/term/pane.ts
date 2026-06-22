@@ -16,6 +16,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { invoke, Channel } from "@tauri-apps/api/core";
+import { isTauriAvailable } from "../ipc";
 
 /** Mirrors the Rust `SessionEvent` (serde tag = "kind", content = "data"). */
 type SessionEvent =
@@ -83,7 +84,9 @@ export class Pane {
   readonly container: HTMLElement;
   private readonly term: Terminal;
   private readonly fit: FitAddon;
-  private readonly channel: Channel<SessionEvent>;
+  /** The Rust->JS event stream. Created lazily on first spawn — its constructor
+   *  touches `window.__TAURI_INTERNALS__`, which is absent in a plain browser. */
+  private channel: Channel<SessionEvent> | null = null;
   private readonly spawnConfig: SpawnConfig;
   private readonly observer: ResizeObserver;
   private readonly onRequestFocus: (sessionId: string) => void;
@@ -128,9 +131,8 @@ export class Pane {
 
     this.fit.fit();
 
-    // Output stream from Rust.
-    this.channel = new Channel<SessionEvent>();
-    this.channel.onmessage = (msg) => this.handleEvent(msg);
+    // The Rust->JS output Channel is created lazily in spawn() (its constructor
+    // touches the Tauri runtime, which is absent in a browser preview).
 
     // Input: UTF-8 keystrokes.
     this.term.onData((data) => {
@@ -167,14 +169,34 @@ export class Pane {
     this.observer.observe(container);
   }
 
-  /** Spawn the backend session and begin streaming. Call once after construction. */
+  /** Spawn the backend session and begin streaming. Call once after construction.
+   *  A spawn failure (bad ssh creds, backend error) is surfaced inline in the
+   *  pane rather than rejecting — the workstation never sees a crash. */
   async start(): Promise<void> {
-    await this.spawn();
+    try {
+      await this.spawn();
+    } catch (err) {
+      this.closed = true;
+      const msg = String(err);
+      this.term.write(`\r\n\x1b[91m[failed to start session: ${msg}]\x1b[0m\r\n`);
+      this.showReconnectBanner();
+    }
   }
 
   private async spawn(): Promise<void> {
     this.clearReconnectBanner();
+    // Without the Tauri backend (e.g. a plain `vite` browser preview) there is
+    // no session to spawn: show an inline notice instead of crashing the shell.
+    if (!isTauriAvailable()) {
+      this.closed = true;
+      this.showNotice("Terminal backend unavailable (run inside the desktop app).");
+      return;
+    }
     this.closed = false;
+    if (this.channel === null) {
+      this.channel = new Channel<SessionEvent>();
+      this.channel.onmessage = (msg) => this.handleEvent(msg);
+    }
     const id = await invoke<number>("spawn", {
       config: { cols: this.term.cols, rows: this.term.rows, ...this.spawnConfig },
       onEvent: this.channel,
@@ -290,6 +312,12 @@ export class Pane {
 
   focus(): void {
     this.term.focus();
+  }
+
+  /** The spawn config this pane was created with (read-only). Lets the file
+   *  panel discover whether the focused pane is an ssh session + its params. */
+  get config(): SpawnConfig {
+    return this.spawnConfig;
   }
 
   setFontSize(size: number): void {

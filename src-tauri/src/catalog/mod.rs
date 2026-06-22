@@ -85,7 +85,11 @@ mod tests {
           "second": {{ "leaf": "{other}" }}
         }}
       }},
-      "focused_session_id": "{sid}"
+      "focused_session_id": "{sid}",
+      "todos": [
+        {{ "id": "t1", "text": "ship W9", "done": false }},
+        {{ "id": "t2", "text": "wire frontend", "done": true }}
+      ]
     }}
   ]
 }}"#
@@ -101,12 +105,22 @@ mod tests {
         assert_eq!(p.sessions[0].order, 0);
         assert!(p.pane_layout.is_some());
         assert_eq!(p.focused_session_id.map(|u| u.to_string()).as_deref(), Some(sid));
+        // W9 ToDos: the `{ id, text, done }` contract round-trips.
+        assert_eq!(p.todos.len(), 2);
+        assert_eq!(p.todos[0].id, "t1");
+        assert_eq!(p.todos[0].text, "ship W9");
+        assert!(!p.todos[0].done);
+        assert!(p.todos[1].done);
 
         // Re-serialize and confirm the contract field names + enum shapes survive.
         let out = serde_json::to_value(&cat).expect("serialize");
         let proj = &out["projects"][0];
         assert_eq!(proj["root_directory"], "~/work");
         assert_eq!(proj["focused_session_id"], sid);
+        assert_eq!(proj["todos"][0]["id"], "t1");
+        assert_eq!(proj["todos"][0]["text"], "ship W9");
+        assert_eq!(proj["todos"][0]["done"], false);
+        assert_eq!(proj["todos"][1]["done"], true);
         let split = &proj["pane_layout"]["split"];
         assert_eq!(split["axis"], "horizontal");
         assert_eq!(split["fraction"], 0.5);
@@ -117,5 +131,20 @@ mod tests {
         assert_eq!(sess["title"], "shell");
         assert_eq!(sess["tmux_id"], "demo-abc123");
         assert_eq!(sess["order"], 0);
+    }
+
+    /// BACKWARD COMPAT: a pre-W9 catalog (no `todos` key) must still load, with
+    /// `todos` defaulting to an empty list (`#[serde(default)]`).
+    #[test]
+    fn pre_w9_catalog_without_todos_loads_with_empty_list() {
+        let pid = "33333333-3333-3333-3333-333333333333";
+        let json = format!(
+            r#"{{ "projects": [ {{
+                "id": "{pid}", "name": "Old", "host": "h", "port": 22, "username": "u"
+            }} ] }}"#
+        );
+        let cat: Catalog = serde_json::from_str(&json).expect("legacy catalog must deserialize");
+        assert_eq!(cat.projects.len(), 1);
+        assert!(cat.projects[0].todos.is_empty());
     }
 }

@@ -41,6 +41,9 @@ pub fn run() {
             commands::resize,
             commands::close,
             commands::reap_session,
+            commands::git_status,
+            commands::git_diff,
+            commands::read_remote_file,
             commands::load_catalog,
             commands::save_catalog,
         ])

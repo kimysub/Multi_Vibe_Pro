@@ -14,17 +14,282 @@ body {
   overflow: hidden;
 }
 
-#terminal {
+/* ── 3-region UI shell (plan W9-1) ───────────────────────────────────────────
+   LEFT sidebar | CENTER (toolbar row + the pane tiling) | RIGHT file panel.
+   The CENTER #terminal element is still the ONE flat tiling container — it just
+   fills its grid cell now instead of the whole viewport. */
+#shell {
   position: fixed;
   inset: 0;
+  display: grid;
+  grid-template-columns: var(--sidebar-width, 280px) minmax(0, 1fr) auto;
+  grid-template-rows: 100%;
+  background-color: #141414;
+}
+
+#center {
+  position: relative;
+  min-width: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+}
+
+#file-panel {
+  width: var(--file-panel-width, 320px);
+  border-left: 1px solid #2b2b2b;
+  background-color: #181818;
+}
+
+#file-panel[hidden] {
+  display: none;
+}
+
+#terminal {
+  position: relative;
+  min-height: 0;
   box-sizing: border-box;
 }
 
-/* The flat container that hosts all leaf panes + dividers. */
+/* The flat container that hosts all leaf panes + dividers (fills #terminal). */
 .workstation {
-  position: fixed;
+  position: absolute;
   inset: 0;
   background-color: #141414;
+}
+
+/* ── Left sidebar ───────────────────────────────────────────────────────── */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  background-color: #181818;
+  border-right: 1px solid #2b2b2b;
+  color: #e6e6e6;
+  font-family: system-ui, sans-serif;
+  font-size: 13px;
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sidebar-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.sidebar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sidebar-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #8a8a8a;
+}
+
+.sidebar-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.sidebar-button {
+  padding: 5px 10px;
+  border: 1px solid #3b3b3b;
+  border-radius: 5px;
+  background-color: #2b2b2b;
+  color: #e6e6e6;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sidebar-button:hover {
+  background-color: #3b82f6;
+  border-color: #3b82f6;
+  color: #fff;
+}
+
+.empty-hint {
+  color: #6b6b6b;
+  font-style: italic;
+  list-style: none;
+}
+
+.project-list,
+.session-list,
+.todo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.project-row .project-button,
+.session-button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 5px;
+  background-color: transparent;
+  color: #e6e6e6;
+  text-align: left;
+  cursor: pointer;
+}
+
+.project-row .project-button:hover,
+.session-button:hover {
+  background-color: #242424;
+}
+
+.project-row.selected .project-button {
+  background-color: #1e3a5f;
+}
+
+.project-meta {
+  font-size: 11px;
+  color: #8a8a8a;
+}
+
+/* ToDos */
+.todo-form {
+  display: flex;
+  gap: 4px;
+}
+
+.todo-input,
+.field-input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid #3b3b3b;
+  border-radius: 5px;
+  background-color: #111;
+  color: #e6e6e6;
+  font-size: 12px;
+}
+
+.todo-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.todo-row.done .todo-text {
+  text-decoration: line-through;
+  color: #6b6b6b;
+}
+
+.todo-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.todo-delete {
+  border: none;
+  background: transparent;
+  color: #8a8a8a;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.todo-delete:hover {
+  color: #ef4444;
+}
+
+/* New connection form */
+.new-connection-details > summary {
+  cursor: pointer;
+  list-style: revert;
+}
+
+.connection-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A `display`-carrying element ignores the UA `[hidden]` rule, so re-assert it
+   for the auth fields toggled by the password/key selector. */
+.field[hidden] {
+  display: none;
+}
+
+.field-label {
+  font-size: 11px;
+  color: #8a8a8a;
+}
+
+.field-input.pem-input {
+  resize: vertical;
+  font-family: "D2Coding", "Menlo", "Consolas", monospace;
+}
+
+.auth-select {
+  padding: 5px 8px;
+  border: 1px solid #3b3b3b;
+  border-radius: 5px;
+  background-color: #111;
+  color: #e6e6e6;
+  font-size: 12px;
+}
+
+.form-error {
+  color: #ef4444;
+  font-size: 12px;
+}
+
+/* ── Center toolbar (plan W9-2) ─────────────────────────────────────────── */
+.pane-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background-color: #181818;
+  border-bottom: 1px solid #2b2b2b;
+}
+
+.toolbar-button {
+  padding: 4px 10px;
+  border: 1px solid #3b3b3b;
+  border-radius: 5px;
+  background-color: #2b2b2b;
+  color: #e6e6e6;
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.toolbar-button:hover {
+  background-color: #3b82f6;
+  border-color: #3b82f6;
+  color: #fff;
 }
 
 /* One leaf pane. Positioned absolutely by the layout (left/top/width/height). */
@@ -98,4 +363,278 @@ body {
 
 .reconnect-banner button:hover {
   background-color: #2563eb;
+}
+
+/* ── Right file/git panel (plan W9-4) ───────────────────────────────────────
+   The `<aside #file-panel>` is the grid's third column; toggling `[hidden]`
+   (display:none) collapses the `auto` column without disturbing the center
+   tiling. The panel is a flex column: header → tabs → body (the active tab's
+   view fills the remaining height). */
+.file-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  color: #e6e6e6;
+  font-family: system-ui, sans-serif;
+  font-size: 13px;
+}
+
+.file-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid #2b2b2b;
+}
+
+.file-panel-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.file-panel-refresh {
+  padding: 2px 8px;
+  border: 1px solid #3b3b3b;
+  border-radius: 5px;
+  background-color: #2b2b2b;
+  color: #e6e6e6;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.file-panel-refresh:hover {
+  background-color: #3b82f6;
+  border-color: #3b82f6;
+  color: #fff;
+}
+
+.file-panel-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 6px 8px 0;
+}
+
+.file-panel-tab {
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 5px 5px 0 0;
+  background-color: transparent;
+  color: #8a8a8a;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.file-panel-tab:hover {
+  color: #e6e6e6;
+}
+
+.file-panel-tab.active {
+  background-color: #1e1e1e;
+  border-color: #2b2b2b;
+  color: #e6e6e6;
+}
+
+.file-panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid #2b2b2b;
+  background-color: #1e1e1e;
+}
+
+.file-panel-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.file-panel-view[hidden] {
+  display: none;
+}
+
+.file-panel-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  color: #6b6b6b;
+  font-style: italic;
+}
+
+.file-panel-empty[hidden],
+.file-panel-tabs[hidden],
+.file-panel-body[hidden] {
+  display: none;
+}
+
+/* Status tab */
+.status-view {
+  overflow-y: auto;
+  padding: 8px 10px;
+}
+
+.git-branch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid #2b2b2b;
+}
+
+.git-branch-name {
+  font-weight: 600;
+}
+
+.git-ahead-behind {
+  font-size: 11px;
+  color: #8a8a8a;
+}
+
+.git-file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.git-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.git-status-badge {
+  flex: none;
+  width: 16px;
+  text-align: center;
+  font-family: "D2Coding", "Menlo", "Consolas", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #8a8a8a;
+}
+
+.git-status-badge.status-M {
+  color: #d29922;
+}
+
+.git-status-badge.status-A {
+  color: #2ea043;
+}
+
+.git-status-badge.status-D {
+  color: #f85149;
+}
+
+.git-status-badge.status-R,
+.git-status-badge.status-C {
+  color: #79c0ff;
+}
+
+.git-status-badge.status-\? {
+  color: #6b6b6b;
+}
+
+.git-file-button {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 4px;
+  background-color: transparent;
+  color: #e6e6e6;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.git-file-button:hover {
+  background-color: #242424;
+}
+
+/* Diff + File tabs */
+.diff-scope {
+  padding: 6px 10px;
+  font-size: 11px;
+  color: #8a8a8a;
+  border-bottom: 1px solid #2b2b2b;
+}
+
+.file-open-form {
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid #2b2b2b;
+}
+
+.file-path-input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid #3b3b3b;
+  border-radius: 5px;
+  background-color: #111;
+  color: #e6e6e6;
+  font-family: "D2Coding", "Menlo", "Consolas", monospace;
+  font-size: 12px;
+}
+
+.file-open-button {
+  padding: 5px 10px;
+  border: 1px solid #3b3b3b;
+  border-radius: 5px;
+  background-color: #2b2b2b;
+  color: #e6e6e6;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.file-open-button:hover {
+  background-color: #3b82f6;
+  border-color: #3b82f6;
+  color: #fff;
+}
+
+/* The CodeMirror editors fill the remaining height of the diff/file views. */
+.editor-host {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.editor-host .cm-editor {
+  height: 100%;
+}
+
+.panel-message {
+  padding: 12px;
+  color: #8a8a8a;
+  font-size: 12px;
+}
+
+.panel-message.error {
+  color: #f85149;
+  font-family: "D2Coding", "Menlo", "Consolas", monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* The toolbar toggle reuses .toolbar-button; .active marks the open state. */
+.file-panel-toggle.active {
+  background-color: #3b82f6;
+  border-color: #3b82f6;
+  color: #fff;
 }

@@ -5,6 +5,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { PaneLayoutJSON } from "./layout/paneLayout";
+import type { SshSpawnParams } from "./term/pane";
 
 /** One persisted session inside a project (`order` is the visual sort key). */
 export interface SessionRecord {
@@ -12,6 +13,13 @@ export interface SessionRecord {
   title: string;
   tmux_id: string;
   order: number;
+}
+
+/** A single ToDo item attached to a project (added by the backend in W9). */
+export interface ToDoItem {
+  id: string;
+  text: string;
+  done: boolean;
 }
 
 /** A persisted project: connection params + its sessions + saved pane layout. */
@@ -25,6 +33,8 @@ export interface Project {
   sessions: SessionRecord[];
   pane_layout?: PaneLayoutJSON | null;
   focused_session_id?: string | null;
+  /** Per-project ToDos. May be absent on catalogs written before W9 (default []). */
+  todos?: ToDoItem[];
 }
 
 /** The whole persisted catalog. */
@@ -32,12 +42,59 @@ export interface Catalog {
   projects: Project[];
 }
 
-/** Load the persisted catalog from the backend (`%APPDATA%` JSON). */
+/**
+ * True when the Tauri runtime is present (i.e. we are inside the desktop app,
+ * not a plain `vite`/browser session). When false, every `invoke` would reject,
+ * so callers short-circuit to in-memory defaults and the UI shell still renders.
+ */
+export function isTauriAvailable(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/**
+ * Load the persisted catalog from the backend (`%APPDATA%` JSON). Returns an
+ * empty catalog (never throws) when the Tauri backend is absent, so the chrome
+ * renders in a plain browser. Real backend errors still propagate to the caller.
+ */
 export async function loadCatalog(): Promise<Catalog> {
+  if (!isTauriAvailable()) return { projects: [] };
   return invoke<Catalog>("load_catalog");
 }
 
-/** Persist the catalog to the backend. */
+/**
+ * Persist the catalog to the backend. A no-op (never throws) without the Tauri
+ * backend so sidebar edits don't crash a browser preview.
+ */
 export async function saveCatalog(catalog: Catalog): Promise<void> {
+  if (!isTauriAvailable()) return;
   await invoke("save_catalog", { catalog });
+}
+
+// ── W9-4 file/git viewer commands (backend registered in src-tauri/lib.rs) ────
+// The backend contract is `{ ssh, cwd }` / `{ ssh, cwd, path? }` / `{ ssh, path }`
+// where `ssh` is the same SshSpawnParams shape an ssh pane already holds. Each
+// wrapper returns null (never throws) without the Tauri runtime so the file panel
+// degrades to its empty/disabled state in a plain browser preview. A real backend
+// error (e.g. auth failure) still propagates so the panel can surface it.
+
+/** `git status --porcelain=v2 --branch` in `cwd`. Returns null without a backend. */
+export async function gitStatus(ssh: SshSpawnParams, cwd: string): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("git_status", { ssh, cwd });
+}
+
+/** `git diff` in `cwd` (optionally scoped to `path`). Returns null without a backend. */
+export async function gitDiff(
+  ssh: SshSpawnParams,
+  cwd: string,
+  path?: string,
+): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("git_diff", { ssh, cwd, path: path ?? null });
+}
+
+/** Read a remote file over SFTP (UTF-8-lossy). Returns null without a backend. */
+export async function readRemoteFile(ssh: SshSpawnParams, path: string): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("read_remote_file", { ssh, path });
 }

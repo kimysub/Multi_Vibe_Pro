@@ -18,6 +18,16 @@ pub struct SessionConfig {
     pub order: i32,
 }
 
+/// A single sidebar ToDo entry (≙ the Swift `ToDoItem`), persisted per-project in
+/// the catalog. `id` is a frontend-owned string (not a `Uuid`) so the JS side can
+/// mint ids however it likes; the SHARED IPC contract is `{ id, text, done }`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ToDoItem {
+    pub id: String,
+    pub text: String,
+    pub done: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: Uuid,
@@ -34,4 +44,8 @@ pub struct Project {
     pub pane_layout: Option<pane_layout::PaneLayout>,
     #[serde(default)]
     pub focused_session_id: Option<Uuid>,
+    /// Per-project sidebar ToDos (≙ the Swift `ToDoItem` list). `#[serde(default)]`
+    /// so catalogs written before W9 (no `todos` key) still load as an empty list.
+    #[serde(default)]
+    pub todos: Vec<ToDoItem>,
 }
