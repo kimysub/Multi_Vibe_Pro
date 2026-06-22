@@ -11,12 +11,15 @@
 // to spawn; only host/port/username/root + the local shell kind persist.
 
 import type { Project } from "../ipc";
-import type { LocalSpawnExtras } from "../ipc";
+import type { LocalSpawnExtras, SshSpawnExtras } from "../ipc";
 import type { SpawnConfig, SshAuth } from "../term/pane";
 import {
   CatalogStore,
   makeProject,
   makeLocalProject,
+  setWorkingDir,
+  renameProject,
+  duplicateProject,
   addTodo,
   toggleTodo,
   deleteTodo,
@@ -68,6 +71,8 @@ export class Sidebar {
   private readonly authByProject = new Map<string, SshAuth>();
   /** The creation flow's current phase (top "+ New"). */
   private create: CreateState = { phase: "closed" };
+  /** Id of the project whose "⋯" actions menu is open (null = none). */
+  private openMenuProjectId: string | null = null;
 
   constructor(root: HTMLElement, store: CatalogStore, workstation: SidebarWorkstation) {
     this.root = root;
@@ -337,12 +342,64 @@ export class Sidebar {
     button.append(el("span", "project-meta", meta));
     // A project IS its connection: selecting it opens/focuses its terminal.
     button.addEventListener("click", () => {
+      this.openMenuProjectId = null;
       this.store.select(project.id);
       this.openProject(project);
       this.render();
     });
-    item.append(button);
+
+    // A per-project "⋯" actions menu (Rename / Duplicate). Clicking the trigger
+    // toggles a small popover without selecting/opening the project.
+    const menu = el("div", "project-menu");
+    const trigger = el("button", "project-menu-trigger", "⋯");
+    trigger.type = "button";
+    trigger.title = "Project actions";
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.openMenuProjectId = this.openMenuProjectId === project.id ? null : project.id;
+      this.render();
+    });
+    menu.append(trigger);
+    if (this.openMenuProjectId === project.id) {
+      const popover = el("div", "project-menu-popover");
+      const rename = el("button", "project-menu-item", "Rename");
+      rename.type = "button";
+      rename.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.promptRename(project);
+      });
+      const duplicate = el("button", "project-menu-item", "Duplicate");
+      duplicate.type = "button";
+      duplicate.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.duplicate(project);
+      });
+      popover.append(rename, duplicate);
+      menu.append(popover);
+    }
+
+    item.append(button, menu);
     return item;
+  }
+
+  /** F3 — prompt for a new name, apply the pure `renameProject`, persist + re-render. */
+  private promptRename(project: Project): void {
+    const next = window.prompt("Rename project", project.name);
+    this.openMenuProjectId = null;
+    if (next === null) {
+      this.render();
+      return;
+    }
+    this.store.mutateProject(project.id, (p) => renameProject(p, next));
+    this.render();
+  }
+
+  /** F4 — duplicate the project's config into a fresh empty workspace, select it. */
+  private duplicate(project: Project): void {
+    const clone = duplicateProject(project);
+    this.openMenuProjectId = null;
+    this.store.createProject(clone); // appends, selects, and persists
+    this.render();
   }
 
   /** Short meta label for a local project (its shell, or "local"). */
@@ -379,8 +436,39 @@ export class Sidebar {
       section.append(el("div", "empty-hint", "Select a project."));
       return section;
     }
-    section.append(this.renderTodos(project));
+    section.append(this.renderWorkingDir(project), this.renderTodos(project));
     return section;
+  }
+
+  /** F2 — an editable working-directory field bound to `project.root_directory`
+   *  (≙ Mac WorkingDirectoryPanel). Committing on blur/Enter applies the pure
+   *  `setWorkingDir` and persists; NEW sessions then spawn in that directory
+   *  (see `spawnFor`). Committing the unchanged value is a no-op re-render. */
+  private renderWorkingDir(project: Project): HTMLElement {
+    const block = el("div", "sidebar-block working-dir");
+    block.append(el("div", "sidebar-section-title", "Working directory"));
+
+    const form = el("form", "working-dir-form");
+    const input = el("input", "field-input working-dir-input");
+    input.type = "text";
+    input.value = project.root_directory ?? "";
+    input.placeholder = "Default (host)";
+    form.append(input);
+
+    const commit = (): void => {
+      if (input.value.trim() === (project.root_directory ?? "").trim()) return;
+      this.store.mutateProject(project.id, (p) => setWorkingDir(p, input.value));
+    };
+    // Enter commits (submit) without leaving the field-focused render loop.
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      commit();
+      input.blur();
+    });
+    input.addEventListener("blur", commit);
+
+    block.append(form);
+    return block;
   }
 
   private renderTodos(project: Project): HTMLElement {
@@ -479,7 +567,9 @@ export class Sidebar {
     }
     const auth: SshAuth =
       this.authByProject.get(project.id) ?? { method: "password", password: "" };
-    return {
+    // The backend reads the top-level `cwd` into `SshConfig.root_directory` (the
+    // tmux `cd` prefix), so NEW ssh sessions open in the project's working dir.
+    const ssh: SpawnConfig & SshSpawnExtras = {
       kind: "ssh",
       ssh: {
         host: project.host,
@@ -487,6 +577,8 @@ export class Sidebar {
         username: project.username,
         auth,
       },
+      ...(project.root_directory ? { cwd: project.root_directory } : {}),
     };
+    return ssh;
   }
 }

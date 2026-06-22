@@ -2,6 +2,28 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-22 — UX: per-pane close X (no confirm) + project working-dir / rename / duplicate
+- **Per-pane ✕ (no-confirm close)** (`src/workstation.ts`): the close path was refactored to one
+  funnel `closePaneById(id, {confirm})`; the toolbar/chord "Close pane" passes `confirm:true`
+  (unchanged), the new per-pane ✕ passes `confirm:false` → closes immediately. The ✕ is created
+  ONCE on the stable leaf container in `adoptPane` (never recreated on relayout → live xterm
+  untouched), `stopPropagation`s so it doesn't trip focus, and the last-pane guard + sibling
+  survival are intact. (Explicit-close tmux reap unchanged — only the prompt is skipped.)
+- **Working-directory edit** (`src/ui/sidebar.ts` `renderWorkingDir`, ≙ Mac WorkingDirectoryPanel):
+  an editable field bound to the selected project's `root_directory`; blur/Enter commits via the
+  pure `setWorkingDir` + persists. `spawnFor` now seeds NEW sessions with it — local `cwd`, and ssh
+  top-level `cwd` (→ backend `SshConfig.root_directory`) via a `SpawnConfig & SshSpawnExtras`
+  widening (pane.ts unedited).
+- **Project rename** (pure `renameProject` — trim, empty=no-op) + **duplicate** (pure
+  `duplicateProject` ≙ Mac ProjectDuplicator: new uuid, name "<name> copy", copies
+  kind/host/port/username/root_directory/shell, EMPTY sessions/todos + null layout/focus; secrets
+  don't travel — in-memory auth is keyed by id so the clone re-prompts). Surfaced via a per-project
+  "⋯" menu (Rename / Duplicate).
+- **Architect STANDARD review: APPROVED** (no defects; single-funnel close clean; spawn-wiring
+  correct; pane.ts + src-tauri untouched). Live close/reap is the on-device gate.
+- **Gates**: `npm run build` green · `npm run test:unit` 48/0 (+4 pure-helper tests) · `src-tauri`
+  untouched (cargo 103 stands) · Playwright screenshot of the ✕ + working-dir field + ⋯ menu.
+
 ## 2026-06-22 — Fix: SSH shell typing/newline bug + sidebar rework (connection types, drop Sessions)
 - **BUG — broken typing + weird newlines over SSH (root-caused + fixed)**: connect-time
   PTY-size desync. A pane's `.pane` container is `position:absolute` with NO size until

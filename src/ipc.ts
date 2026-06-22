@@ -63,6 +63,20 @@ export interface LocalSpawnExtras {
   shell?: string;
 }
 
+/**
+ * The top-level `cwd` an SSH spawn carries to seed the project working
+ * directory. The Rust backend reads the SHARED top-level spawn `cwd` into
+ * `SshConfig.root_directory` (the tmux `cd` prefix — see `commands.rs` SSH
+ * branch); the fenced `src/term/pane.ts` `SpawnConfig` ssh variant has no `cwd`
+ * field, so — exactly like `LocalSpawnExtras` — the sidebar widens the SSH
+ * literal to `SpawnConfig & SshSpawnExtras` and `pane.ts`'s `{ ...this.spawnConfig }`
+ * spread carries the extra `cwd` through to the backend untouched.
+ */
+export interface SshSpawnExtras {
+  /** Top-level working directory; empty/absent means none. */
+  cwd?: string;
+}
+
 /** The whole persisted catalog. */
 export interface Catalog {
   projects: Project[];

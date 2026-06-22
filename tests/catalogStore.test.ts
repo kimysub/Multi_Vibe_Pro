@@ -15,6 +15,9 @@ import {
   localShellLabel,
   addProject,
   replaceProject,
+  setWorkingDir,
+  renameProject,
+  duplicateProject,
   addTodo,
   toggleTodo,
   deleteTodo,
@@ -102,6 +105,76 @@ test("replaceProject swaps by id and is a no-op for an unknown id", () => {
   const same = replaceProject(cat, sampleProject({ id: "ghost", name: "Nope" }));
   assert.equal(same.projects.length, 1);
   assert.equal(same.projects[0].name, "Old");
+});
+
+test("setWorkingDir trims and replaces root_directory without mutating input", () => {
+  const p0 = sampleProject({ root_directory: "/old" });
+  const p1 = setWorkingDir(p0, "  /srv/app  ");
+  assert.equal(p1.root_directory, "/srv/app");
+  assert.equal(p0.root_directory, "/old", "input project is not mutated");
+  // An empty/whitespace value clears it (back to the host default).
+  const cleared = setWorkingDir(p0, "   ");
+  assert.equal(cleared.root_directory, "");
+});
+
+test("renameProject trims; an empty name keeps the old one", () => {
+  const p0 = sampleProject({ name: "Box" });
+  const renamed = renameProject(p0, "  New Box  ");
+  assert.equal(renamed.name, "New Box");
+  assert.equal(p0.name, "Box", "input project is not mutated");
+  assert.equal(renameProject(p0, "   ").name, "Box", "blank rename is a no-op");
+  assert.equal(renameProject(p0, "").name, "Box");
+});
+
+test("duplicateProject clones config into a fresh empty workspace", () => {
+  const source = sampleProject({
+    id: "src",
+    name: "Prod",
+    kind: "ssh",
+    shell: "",
+    host: "prod.example",
+    port: 2200,
+    username: "deploy",
+    root_directory: "/srv/app",
+    sessions: [{ id: "s1", title: "Session", tmux_id: "t1", order: 0 }],
+    pane_layout: { leaf: "s1" } as unknown as Project["pane_layout"],
+    focused_session_id: "s1",
+    todos: [{ id: "td1", text: "ship it", done: false }],
+  });
+  const clone = duplicateProject(source);
+
+  // A brand-new identity.
+  assert.notEqual(clone.id, source.id, "clone gets a fresh uuid");
+  assert.equal(typeof clone.id, "string");
+  assert.ok(clone.id.length >= 8);
+  assert.equal(clone.name, "Prod copy", 'name is "<name> copy"');
+
+  // Connection config copies verbatim.
+  assert.equal(clone.kind, "ssh");
+  assert.equal(clone.shell, "");
+  assert.equal(clone.host, "prod.example");
+  assert.equal(clone.port, 2200);
+  assert.equal(clone.username, "deploy");
+  assert.equal(clone.root_directory, "/srv/app");
+
+  // But it is an EMPTY workspace.
+  assert.deepEqual(clone.sessions, [], "sessions are empty");
+  assert.deepEqual(clone.todos, [], "todos are empty");
+  assert.equal(clone.pane_layout, null, "pane_layout is null");
+  assert.equal(clone.focused_session_id, null, "focused_session_id is null");
+
+  // Source is untouched.
+  assert.equal(source.sessions.length, 1);
+  assert.equal(source.todos?.length, 1);
+});
+
+test("duplicateProject copies a local project's shell tag too", () => {
+  const source = makeLocalProject({ name: "Box", shell: "wsl", rootDirectory: "/home/me" });
+  const clone = duplicateProject(source);
+  assert.equal(clone.kind, "local");
+  assert.equal(clone.shell, "wsl");
+  assert.equal(clone.root_directory, "/home/me");
+  assert.equal(clone.name, "Box copy");
 });
 
 test("projectTodos defaults to [] when the field is absent", () => {

@@ -92,6 +92,49 @@ export function replaceProject(catalog: Catalog, project: Project): Catalog {
   };
 }
 
+/** Set a project's working directory (trimmed). PURE — returns a new project.
+ *  An empty/whitespace value clears it (back to the host default). */
+export function setWorkingDir(project: Project, dir: string): Project {
+  return { ...project, root_directory: dir.trim() };
+}
+
+/** Rename a project (trimmed). PURE — an empty/whitespace name keeps the old
+ *  name (≙ Mac ProjectListView edit: a blank rename is a no-op). */
+export function renameProject(project: Project, newName: string): Project {
+  const trimmed = newName.trim();
+  if (trimmed === "") return project;
+  return { ...project, name: trimmed };
+}
+
+/**
+ * Duplicate a project (≙ Mac ProjectDuplicator, Architecture §4.12 R21). PURE.
+ * Returns a NEW project: a fresh uuid id, name "<name> copy", and COPIES the
+ * connection config (kind/host/port/username/root_directory/shell) — but with
+ * EMPTY sessions/todos and a null pane_layout/focused_session_id (a clone is a
+ * new, empty workspace that happens to share the same connection; the source's
+ * pane-layout leaf ids point at the OLD sessions so carrying them would dangle).
+ *
+ * Secrets do NOT travel: the in-memory SSH auth map is keyed by project id, so
+ * the clone (a new id) has none and re-prompts on connect — consistent with the
+ * existing "secrets never persist" model.
+ */
+export function duplicateProject(project: Project): Project {
+  return {
+    id: crypto.randomUUID(),
+    name: `${project.name} copy`,
+    kind: project.kind,
+    shell: project.shell,
+    host: project.host,
+    port: project.port,
+    username: project.username,
+    root_directory: project.root_directory,
+    sessions: [],
+    pane_layout: null,
+    focused_session_id: null,
+    todos: [],
+  };
+}
+
 /** Add a ToDo to a project. PURE — returns a new project. */
 export function addTodo(project: Project, text: string): Project {
   const trimmed = text.trim();

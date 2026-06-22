@@ -118,6 +118,26 @@ export class Workstation {
     pane.setFontSize(this.fontSize);
     this.panes.set(sessionId, pane);
 
+    // Per-pane close control (✕). Created ONCE on the stable leaf container
+    // (appended AFTER `new Pane` so xterm's `open()` already populated the
+    // container) and never recreated on relayout, so the live xterm/WebGL is
+    // never disturbed. Clicking it closes THIS pane immediately — the SAME
+    // removePane teardown as the toolbar/chord "Close pane", but with no confirm.
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "pane-close";
+    closeBtn.textContent = "✕";
+    closeBtn.title = "Close pane";
+    closeBtn.addEventListener("mousedown", (e) => {
+      // Don't let the leaf's mousedown-focus handler steal the click.
+      e.stopPropagation();
+    });
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.closePaneById(sessionId, { confirm: false });
+    });
+    el.appendChild(closeBtn);
+
     this.router.register(sessionId, {
       title: "Session",
       sink: (bytes) => pane.send(bytes),
@@ -322,15 +342,24 @@ export class Workstation {
     this.panes.get(focused)?.focus();
   }
 
-  private closeWithConfirm(focused: string | null): void {
-    if (focused === null) return;
+  /**
+   * Close a pane by id. The toolbar/chord "Close pane" path calls this with
+   * `confirm: true` (the existing window.confirm gate); the per-pane X calls it
+   * with `confirm: false` to close immediately. Either way it routes through the
+   * SAME removePane teardown (which reaps the backend/tmux session on explicit
+   * close). Refuses to close the last remaining pane.
+   */
+  private closePaneById(sessionId: string | null, options: { confirm: boolean }): void {
+    if (sessionId === null) return;
     if (leaves(this.layout).length <= 1) {
       // Never close the last pane (would leave an empty workstation).
       return;
     }
-    const ok = window.confirm("Close this pane? The session will be terminated.");
-    if (!ok) return;
-    this.removePane(focused);
+    if (options.confirm) {
+      const ok = window.confirm("Close this pane? The session will be terminated.");
+      if (!ok) return;
+    }
+    this.removePane(sessionId);
   }
 
   private removePane(sessionId: string): void {
@@ -379,7 +408,7 @@ export class Workstation {
 
   /** Close the focused pane (with the same confirm prompt as Ctrl+Alt+W). */
   closePane(): void {
-    this.closeWithConfirm(this.router.focusedSessionId);
+    this.closePaneById(this.router.focusedSessionId, { confirm: true });
   }
 
   /** Toggle zoom on the focused pane (≙ Ctrl+Alt+Z). */
