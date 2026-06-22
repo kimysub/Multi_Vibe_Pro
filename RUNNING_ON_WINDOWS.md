@@ -17,10 +17,14 @@ compiled *somewhere*; CI does it in the cloud and hands you the `.exe`.)
    SmartScreen warns once → **More info → Run anyway**.
 
 To produce a **fresh** build: push to `main`, or on the Actions page click **Run workflow**
-(manual `workflow_dispatch`). With the GitHub CLI you can also grab the latest:
+(manual `workflow_dispatch`). With the GitHub CLI you can also grab the latest installer
+without hunting for the commit SHA:
 
 ```powershell
-gh run download --repo kimysub/Multi_Vibe_Pro --name multi-vibe-pro-windows-<sha>
+# 1) find the latest Build Windows run id
+gh run list --repo kimysub/Multi_Vibe_Pro --workflow build-windows.yml --limit 1
+# 2) download that run's artifact into the current folder (use the id from step 1)
+gh run download <run-id> --repo kimysub/Multi_Vibe_Pro
 ```
 
 > Requires the repo's Actions to have a successful run. If you'd rather build locally
