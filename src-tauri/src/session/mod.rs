@@ -1,12 +1,17 @@
 //! The transport seam (≙ Swift `SessionHandle`, plan §2.2).
 //!
-//! A `Session` unifies a local PTY (`local_session`, today) and an SSH channel
-//! (`ssh`, W1) behind one interface. Output streams to the frontend over a
-//! per-session `tauri::ipc::Channel<SessionEvent>`; input/resize/close flow in
-//! as method calls (W1 will route them through a bounded mpsc to the owning task).
+//! A `Session` unifies a local PTY (`local_session`) and an SSH channel
+//! (`ssh_session`, W1) behind one object-safe, async interface. Output streams
+//! to the frontend over a per-session `tauri::ipc::Channel<SessionEvent>`;
+//! input/resize/close flow in as method calls — for the SSH path these are
+//! routed through a bounded mpsc to the single owning task (no shared mutable
+//! russh `Handle`); the local path applies them synchronously on the calling
+//! thread.
 
 pub mod local_session;
+pub mod ssh_session;
 
+use async_trait::async_trait;
 use serde::Serialize;
 
 /// Outbound event delivered to the frontend over a per-session Channel.
@@ -17,6 +22,24 @@ use serde::Serialize;
 pub enum SessionEvent {
     Output(String),
     Closed { error: Option<String> },
+}
+
+/// The unified transport seam. Object-safe via `async_trait`, so `AppState` can
+/// hold heterogeneous sessions as `Arc<dyn Session + Send + Sync>` and dispatch
+/// `write`/`resize`/`close` without knowing whether the backend is a local PTY
+/// or an SSH channel.
+///
+/// `&self` (not `&mut self`): both conformers are internally synchronized
+/// (`LocalSession` via `Mutex`, `SshSession` via an mpsc to its owning task), so
+/// the registry can share them behind an `Arc`.
+#[async_trait]
+pub trait Session: Send + Sync {
+    /// Send bytes to the remote/PTY (keystrokes, pastes, mouse reports).
+    async fn write(&self, data: &[u8]) -> anyhow::Result<()>;
+    /// Propagate a terminal resize (drives `ResizePseudoConsole` / `window_change`).
+    async fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()>;
+    /// Explicit teardown (idempotent): the deliberate-close path (≙ `SessionReaper`).
+    async fn close(&self);
 }
 
 /// Picks the local shell. ConPTY-hosted on Windows (W2 will refine the

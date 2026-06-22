@@ -19,6 +19,37 @@ type SessionEvent =
   | { kind: "output"; data: string } // base64-encoded bytes
   | { kind: "closed"; data: { error: string | null } };
 
+/**
+ * How an SSH session authenticates — mirrors the Rust `commands::SshAuth`
+ * (serde `tag = "method"`, lowercased). W1 wires password + key import; a full
+ * connect UI lands later.
+ */
+export type SshAuth =
+  | { method: "password"; password: string }
+  | { method: "key"; pem: string; passphrase?: string };
+
+/**
+ * SSH connection parameters — mirrors the Rust `commands::SshSpawnParams`.
+ * Field names are snake_case to match serde deserialization of the nested
+ * `config` object (Tauri only camel→snake-cases top-level command args).
+ */
+export interface SshSpawnParams {
+  host: string;
+  port?: number; // defaults to 22 in the backend
+  username: string;
+  auth: SshAuth;
+  launch_command?: string;
+}
+
+/**
+ * Spawn configuration sent to the `spawn` command — mirrors the Rust
+ * `commands::SpawnConfig`. Omitting `kind` (or `kind: "local"`) spawns the local
+ * shell; `kind: "ssh"` requires `ssh`.
+ */
+export type SpawnConfig =
+  | { kind?: "local"; cwd?: string }
+  | { kind: "ssh"; ssh: SshSpawnParams };
+
 function base64ToBytes(b64: string): Uint8Array {
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);
@@ -28,8 +59,14 @@ function base64ToBytes(b64: string): Uint8Array {
   return bytes;
 }
 
-/** Creates a terminal in `container` and connects it to a local-shell session. */
-export async function createPane(container: HTMLElement): Promise<void> {
+/**
+ * Creates a terminal in `container` and connects it to a session. Defaults to a
+ * local shell; pass an SSH `SpawnConfig` to open a russh-backed session (W1).
+ */
+export async function createPane(
+  container: HTMLElement,
+  spawn: SpawnConfig = { kind: "local" },
+): Promise<void> {
   const term = new Terminal({
     fontFamily: "'D2Coding', 'Menlo', 'Consolas', 'DejaVu Sans Mono', monospace",
     fontSize: 13,
@@ -65,7 +102,7 @@ export async function createPane(container: HTMLElement): Promise<void> {
   };
 
   const id = await invoke<number>("spawn", {
-    config: { cols: term.cols, rows: term.rows },
+    config: { cols: term.cols, rows: term.rows, ...spawn },
     onEvent: channel,
   });
 

@@ -1,11 +1,24 @@
-//! SSH engine (plan W1/W3). Will hold: `connection` (one russh `client::Handle`
-//! per host on its own task), `pool` (one connection per host:port:user, N
-//! channels — ≙ Swift `ConnectionPool`), `handler` (russh
-//! `client::Handler::check_server_key` → the ported `hostkey` TOFU gate), `auth`
-//! (publickey / password / keyboard-interactive ladder), and `signer` (russh
-//! `auth::Signer` — software keys in v1, TPM/NCryptSignHash post-v1).
+//! SSH engine (plan W1/W3). W1 lands:
 //!
-//! The dependency set (`russh` with the `ring` backend, plus `russh-sftp`) is
-//! already wired in `Cargo.toml` and compiled by the build, validating the
-//! plan's central claim: pure-Rust, no OpenSSL/libssh2/NASM on Windows MSVC.
-//! Implementation lands in W1.
+//! - `handler` — russh `client::Handler::check_server_key` → the ported
+//!   `hostkey` TOFU gate (+ fingerprint derivation).
+//! - `auth` — the auth ladder: publickey / password / keyboard-interactive.
+//! - `connection` — builds `client::Config` (keepalive), connects, runs auth,
+//!   returns the authenticated `Handle`. Host-key mismatch fails the connect.
+//!
+//! W3 will add `pool` (one connection per host:port:user, N channels — ≙ Swift
+//! `ConnectionPool`) and `signer` (russh `auth::Signer` for TPM keys, post-v1).
+//!
+//! The dependency set (`russh` with the `ring` backend, plus `russh-sftp`)
+//! validates the plan's central claim: pure-Rust, no OpenSSL/libssh2/NASM on
+//! Windows MSVC.
+
+pub mod auth;
+pub mod connection;
+pub mod handler;
+
+#[cfg(test)]
+mod test_fixture;
+
+#[cfg(test)]
+mod tests;

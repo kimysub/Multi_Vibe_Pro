@@ -14,11 +14,12 @@
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use base64::Engine;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use tauri::ipc::Channel;
 
-use crate::session::{default_shell, SessionEvent};
+use crate::session::{default_shell, Session, SessionEvent};
 
 /// Read buffer / coalescing ceiling. One `read()` already coalesces what's
 /// available up to this size into a single batch (plan §2.2: keep batches
@@ -140,6 +141,25 @@ impl LocalSession {
             let _ = c.kill();
             let _ = c.wait();
         }
+    }
+}
+
+/// Unifies the local PTY behind the transport seam. The inherent methods are
+/// synchronous (portable-pty is blocking), so the async trait simply delegates —
+/// the brief mutex-guarded write/resize is fine to run inline on the Tokio
+/// worker, and `close` is a quick idempotent kill+reap.
+#[async_trait]
+impl Session for LocalSession {
+    async fn write(&self, data: &[u8]) -> anyhow::Result<()> {
+        LocalSession::write(self, data)
+    }
+
+    async fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
+        LocalSession::resize(self, cols, rows)
+    }
+
+    async fn close(&self) {
+        LocalSession::close(self);
     }
 }
 

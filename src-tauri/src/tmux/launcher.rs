@@ -15,7 +15,8 @@
 //!
 //! This module is PURE: it produces plain value snapshots only.
 
-use rand::Rng;
+// rand 0.10 moved the sampling helpers (`random_range`, …) to `RngExt`.
+use rand::RngExt;
 
 /// The provisioned tmux binary path on the remote, installed by the (Swift)
 /// `TmuxProvisioner` under `TmuxProvisioner.defaultRemoteDir` == `.local/terminalapp/bin`.

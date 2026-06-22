@@ -21,17 +21,30 @@ Secure-Enclave/TPM, no file/git panel in v1.
 
 ## 3. The transport seam (`session`)
 
-`session::Session` is the transport abstraction (≙ the Swift `SessionHandle`): a
-local-PTY conformer today, an SSH conformer in W1. Data flows:
+`session::Session` is the transport abstraction (≙ the Swift `SessionHandle`):
+an object-safe **async** trait (`write`/`resize`/`close` on `&self`) with two
+conformers — `LocalSession` (portable-pty; delegates to its sync inherent
+methods) and `SshSession` (russh channel, W1). `AppState` holds them uniformly as
+`Arc<dyn Session + Send + Sync>`. Data flows:
 
 ```
-Rust read loop (own thread)  --coalesced base64 batch-->  tauri::ipc::Channel  -->  xterm.term.write
-xterm.onData / onBinary / onResize  --invoke()-->  commands.rs  -->  session.write / resize
+Rust read loop (task/thread)  --coalesced base64 batch-->  tauri::ipc::Channel  -->  xterm.term.write
+xterm.onData / onBinary / onResize  --invoke()-->  commands.rs  -->  session.write / resize / close
 ```
 
 Each pane is one session, registered in `AppState` (`state.rs`) under an
 `AtomicU32` id. The SSH `ConnectionPool` (W3) will collapse N same-host panes
 onto one `russh` handle (one handshake, one auth) — the Swift pool invariant.
+
+**SSH session threading (W1):** exactly ONE Tokio task owns the russh `Channel`
+for a session's life; the `Handle`/`Channel` are never shared. `write`/`resize`/
+`close` are sent as `Cmd`s over a bounded mpsc to that task, which `select!`s
+between inbound commands and outbound `ChannelMsg` (Data/ExtendedData → coalesced
+base64 → `SessionEvent::Output`; Eof/Close → `Closed`). Host-key trust is enforced
+in `ssh::handler::ClientHandler::check_server_key` (fingerprint = base64(SHA-256
+of the key's SSH wire bytes) → `hostkey::HostKeyVerifier`; mismatch HARD-fails the
+connect). `client::Config.keepalive_interval` (15s) turns a dropped link into a
+`Closed{error}` instead of a wedged pane.
 
 Key inversion vs. the Swift app: the Swift owning serial-queue + EAGAIN read
 tick becomes a Tokio task / OS thread per session; per-tick **output coalescing**
@@ -42,17 +55,17 @@ boundary).
 
 | Module | Role | Status |
 |---|---|---|
-| `session` | `Session` trait, `SessionEvent`, `local_session` (portable-pty) | local shell works |
-| `commands` | Tauri IPC: `spawn`/`write`/`resize`/`close` | works |
-| `state` | multi-session registry | works |
+| `session` | async `Session` trait, `SessionEvent`, `local_session` (portable-pty), `ssh_session` (russh) | **local + SSH work** |
+| `commands` | Tauri IPC: `spawn` (kind=local\|ssh)/`write`/`resize`/`close` | works |
+| `state` | multi-session registry (`Arc<dyn Session>`) + shared `KnownHostsStore` | works |
 | `model::pane_layout` | pure split-tree algebra (≙ `PaneLayout.swift`) | **ported + tested** |
 | `tmux::launcher` | transparent-tmux command builders (≙ `SessionLauncher.swift`) | **ported + tested (byte-exact)** |
 | `hostkey` | TOFU store + verifier (≙ `KnownHostsStore`/`HostKeyVerifier`) | **ported + tested** |
 | `catalog` | local JSON catalog (replaces SwiftData) | minimal |
 | `model::{project,session_config}` | catalog records | minimal |
-| `ssh` | russh connection/pool/handler/auth/signer | stub (W1/W3) |
+| `ssh` | russh `handler` (TOFU `check_server_key`) + `auth` ladder + `connection` (keepalive); in-process test fixture | **W1 done; pool/signer W3** |
 | `remote` | one-shot exec + SFTP provisioner | stub (W6) |
-| `secrets` | OS credential vault | stub (W1) |
+| `secrets` | `key_store` OpenSSH key import (done); OS credential vault | **key import done; vault stub (W1)** |
 
 ## 5. Key decisions (see the plan's ADR for the full reasoning)
 

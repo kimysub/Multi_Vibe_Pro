@@ -30,13 +30,21 @@ async-trait = "0.1.89"
 base64 = "0.22.1"
 sha2 = "0.11.0"
 dirs = "6.0.0"
-rand = "0.9"
+# rand 0.10 so `rand::rng()` (ThreadRng) satisfies ssh-key's rand_core 0.10
+# `CryptoRng` bound for `PrivateKey::random`; russh itself pins rand 0.10.
+rand = "0.10"
 uuid = { version = "1.23.3", features = ["v4", "serde"] }
 # SFTP for the W6 tmux provisioner (transport-agnostic; runs over a russh channel).
 russh-sftp = "2"
 
+[dev-dependencies]
+# Used only by the in-process russh test fixture to feed `Session::data`
+# (`impl Into<bytes::Bytes>`) unambiguously. Version pinned to russh's `bytes`.
+bytes = "1"
+
 # NOTE: secure secret storage (the `keyring` crate → Windows Credential Manager /
-# macOS Keychain) is wired in W1, not the bootstrap. keyring 4's platform feature
+# macOS Keychain) is DEFERRED to a later milestone (W1 did key IMPORT only).
+# keyring 4's platform feature
 # flags are version-sensitive and must be selected per-target then; until then the
 # `secrets` module is a documented stub. See .omc/plans/windows-port-plan.md.
 
