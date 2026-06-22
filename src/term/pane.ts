@@ -96,6 +96,10 @@ export class Pane {
   private fontSize: number = FONT_DEFAULT;
   private closed = false;
   private reconnectBanner: HTMLElement | null = null;
+  /** The GPU renderer addon (null after a context loss → permanent DOM renderer,
+   *  or if WebGL was unavailable at startup). Used to guard `clearTextureAtlas`. */
+  private webgl: WebglAddon | null = null;
+  private webglLost = false;
 
   constructor(
     sessionId: string,
@@ -123,8 +127,25 @@ export class Pane {
     // GPU rendering with a graceful DOM fallback (plan W0 AC2).
     try {
       const webgl = new WebglAddon();
-      webgl.onContextLoss(() => webgl.dispose());
+      webgl.onContextLoss(() => {
+        // WebView2 can lose the GPU context under a heavy full-viewport redraw
+        // (e.g. scrolling to the bottom of the screen). The addon waits 3s for a
+        // restore, then fires this. `dispose()` reinstalls the built-in DOM
+        // renderer but does NOT repaint, so the canvas stays a dead-black surface
+        // until something writes — force a repaint here. Do NOT re-acquire WebGL:
+        // the same GPU pressure re-loses it immediately (VS Code precedent), so
+        // this pane stays on the DOM renderer for the rest of its life.
+        console.warn(`[pane ${this.sessionId}] WebGL context lost; falling back to DOM renderer`);
+        this.webglLost = true;
+        this.webgl = null;
+        webgl.dispose(); // swaps in the DOM renderer + handleResize
+        this.refit(); // re-fit to the current container (repaints if sized)
+        // Explicit repaint fallback: refit() short-circuits when the container is
+        // 0-size, so this guarantees the rows are marked dirty → painted even then.
+        this.term.refresh(0, this.term.rows - 1);
+      });
       this.term.loadAddon(webgl);
+      this.webgl = webgl;
     } catch (err) {
       console.warn("WebGL renderer unavailable; falling back to DOM:", err);
     }
@@ -164,9 +185,20 @@ export class Pane {
     this.observer = new ResizeObserver(() => {
       if (!this.closed && this.container.clientWidth > 0 && this.container.clientHeight > 0) {
         this.fit.fit();
+        this.repaintAfterFit();
       }
     });
     this.observer.observe(container);
+  }
+
+  /** After a fit, the WebGL texture atlas can desync (xterm renders black cells
+   *  at the bottom of the screen). Rebuild the atlas (only while WebGL is live)
+   *  and mark all rows dirty so the next frame repaints cleanly. */
+  private repaintAfterFit(): void {
+    if (this.webgl && !this.webglLost) {
+      this.webgl.clearTextureAtlas();
+    }
+    this.term.refresh(0, this.term.rows - 1);
   }
 
   /** Spawn the backend session and begin streaming. Call once after construction.
@@ -324,6 +356,7 @@ export class Pane {
   refit(): void {
     if (!this.closed && this.container.clientWidth > 0 && this.container.clientHeight > 0) {
       this.fit.fit();
+      this.repaintAfterFit();
     }
   }
 
@@ -357,6 +390,10 @@ export class Pane {
       this.backendId = null;
     }
     this.clearReconnectBanner();
+    // Dispose the GPU addon before the terminal (null after a context loss, so
+    // this is a no-op then — no double-dispose).
+    this.webgl?.dispose();
+    this.webgl = null;
     this.term.dispose();
   }
 }

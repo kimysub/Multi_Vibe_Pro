@@ -2,6 +2,31 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-23 — Fix: terminal goes black + frozen when output reaches the bottom (WebGL context-loss repaint)
+- **Symptom (Windows/WebView2)**: working down to the very bottom of the screen made the pane go
+  pitch-black (#000, not the #1e1e1e terminal bg) and feel frozen. Root cause (tracer reading the actual
+  installed `@xterm/addon-webgl@0.19.0` + xterm docs): the WebGL `onContextLoss` handler in
+  `src/term/pane.ts` only called `webgl.dispose()`. `dispose()` reinstalls the built-in DOM renderer but
+  NEVER repaints, so the canvas stayed a dead-black surface until an incidental resize/split happened to
+  call `fit()`. "Reaching the bottom" = the heaviest full-viewport redraw = the most likely WebView2 GPU
+  context-loss moment. (The status-bar-overlap hypothesis was disconfirmed by the CSS grid math.)
+- **Fix** (`src/term/pane.ts`, frontend-only, no new dep — DOM is xterm's built-in fallback): store the
+  WebGL addon in a field; on context loss → log, dispose, then force a repaint (`refit()` +
+  `term.refresh(0, rows-1)`) so the DOM renderer paints the live buffer instead of black. Do NOT re-acquire
+  WebGL (the same GPU pressure re-loses it → black/flicker loop; matches VS Code's precedent — permanent DOM
+  renderer for that pane after a loss). Also added a `repaintAfterFit()` guard (`clearTextureAtlas()` while
+  WebGL is live + `term.refresh`) called after every `fit()` (refit + ResizeObserver) to kill the separate
+  texture-atlas-desync "black at the bottom after scroll/resize" artifact. `dispose()` now disposes the addon
+  (null-guarded). View-identity rule + connect-time resize-resync untouched.
+- **Architect THOROUGH review: APPROVED** (no P0/P1; double-dispose verified safe against xterm's actual
+  AddonManager internals — manual dispose splices the addon out so `term.dispose()` won't re-dispose; the
+  `clearTextureAtlas` guard, no re-entrancy, and the 0-size-container repaint fallback all verified). Deslop:
+  file already clean; added a clarifying comment on the explicit repaint fallback.
+- **Gates**: `npx tsc --noEmit` 0 · `npm run build` green · `npm run test:unit` 55/0 · cargo unaffected
+  (no Rust change) · Playwright smoke (app + pane render normally). The actual WebView2 black-screen recovery
+  is the on-device gate — a `console.warn("[pane …] WebGL context lost …")` was added so the user can confirm
+  in WebView2 devtools whether a real context loss precedes any future black-out.
+
 ## 2026-06-23 — Fix: WSL working directory (`wsl.exe --cd`) + UI working-dir change reaches NEW sessions
 - **G1 — WSL never cd'd to the working directory** (`src-tauri/src/session/{shell.rs,mod.rs,local_session.rs}`):
   the working dir was applied ONLY via the Windows process cwd (`CommandBuilder.cwd(dir)`), but `wsl.exe`
