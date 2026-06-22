@@ -3,7 +3,30 @@
 This is a **Tauri 2** desktop app (Rust core + xterm.js frontend). Below is everything
 needed to build and run it on a Windows machine for testing.
 
-## 1. Prerequisites (one-time)
+## 0. Download a prebuilt `.exe` (no local build) ⭐ easiest
+
+You do **not** have to install Rust/MSVC/Node or compile anything — a GitHub Actions
+runner builds the Windows installer for you. (A Tauri app is native Rust, so it must be
+compiled *somewhere*; CI does it in the cloud and hands you the `.exe`.)
+
+1. Open the repo's **Actions** tab → the **Build Windows** workflow:
+   <https://github.com/kimysub/Multi_Vibe_Pro/actions/workflows/build-windows.yml>
+2. Click the latest **green** run → scroll to **Artifacts** → download
+   **`multi-vibe-pro-windows-<sha>`** (a zip containing the NSIS `-setup.exe` and the `.msi`).
+3. Unzip, run the installer (or the portable `.exe`). It's **unsigned**, so Windows
+   SmartScreen warns once → **More info → Run anyway**.
+
+To produce a **fresh** build: push to `main`, or on the Actions page click **Run workflow**
+(manual `workflow_dispatch`). With the GitHub CLI you can also grab the latest:
+
+```powershell
+gh run download --repo kimysub/Multi_Vibe_Pro --name multi-vibe-pro-windows-<sha>
+```
+
+> Requires the repo's Actions to have a successful run. If you'd rather build locally
+> (e.g. for hot-reload development), use §1–§3 below.
+
+## 1. Prerequisites (one-time) — only if building locally
 
 | Requirement | Why | How |
 |---|---|---|
