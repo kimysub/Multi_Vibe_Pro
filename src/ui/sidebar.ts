@@ -531,12 +531,17 @@ export class Sidebar {
     const commit = (): void => {
       if (input.value.trim() === (project.root_directory ?? "").trim()) return;
       this.store.mutateProject(project.id, (p) => setWorkingDir(p, input.value));
+      // Re-render so the project-row click/open closures re-capture the FRESH
+      // project (with the new root_directory); otherwise NEW sessions spawned
+      // from those stale closures keep the old cwd (the propagation bug).
+      this.render();
     };
-    // Enter commits (submit) without leaving the field-focused render loop.
+    // Enter commits (submit). commit() re-renders, replacing this input element,
+    // so there is no detached node to blur afterwards (the old input.blur() ran
+    // on a node already swapped out of the DOM).
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       commit();
-      input.blur();
     });
     input.addEventListener("blur", commit);
 
@@ -629,29 +634,48 @@ export class Sidebar {
    *  payload (`{ ...this.spawnConfig }`), so the extra `shell` property flows
    *  through to the Rust `SpawnConfig.shell` field untouched. */
   private spawnFor(project: Project): SpawnConfig {
-    const isLocal = project.kind === "local" || !project.host;
+    // Re-read the LIVE project from the store at call time. Closures created
+    // before a re-render (switchToProject's `() => this.spawnFor(project)`,
+    // confirmDelete's fallback) capture a stale `project`; the store lookup
+    // resolves the current root_directory/kind/shell/auth-by-id so a NEW pane
+    // always spawns with the latest working directory.
+    const fresh = this.store.project(project.id) ?? project;
+    const isLocal = fresh.kind === "local" || !fresh.host;
     if (isLocal) {
       const local: SpawnConfig & LocalSpawnExtras = {
         kind: "local",
-        ...(project.root_directory ? { cwd: project.root_directory } : {}),
-        ...(project.shell ? { shell: project.shell } : {}),
+        ...(fresh.root_directory ? { cwd: fresh.root_directory } : {}),
+        ...(fresh.shell ? { shell: fresh.shell } : {}),
       };
       return local;
     }
     const auth: SshAuth =
-      this.authByProject.get(project.id) ?? { method: "password", password: "" };
+      this.authByProject.get(fresh.id) ?? { method: "password", password: "" };
     // The backend reads the top-level `cwd` into `SshConfig.root_directory` (the
     // tmux `cd` prefix), so NEW ssh sessions open in the project's working dir.
     const ssh: SpawnConfig & SshSpawnExtras = {
       kind: "ssh",
       ssh: {
-        host: project.host,
-        port: project.port || 22,
-        username: project.username,
+        host: fresh.host,
+        port: fresh.port || 22,
+        username: fresh.username,
         auth,
       },
-      ...(project.root_directory ? { cwd: project.root_directory } : {}),
+      ...(fresh.root_directory ? { cwd: fresh.root_directory } : {}),
     };
     return ssh;
+  }
+
+  /**
+   * Build a project-aware spawn config for the project with `projectId`, looked
+   * up LIVE from the store (reusing `spawnFor`'s fresh-lookup + the encapsulated
+   * `authByProject`). Lets `main.ts`'s `makeSpawnConfig` produce a config for the
+   * active project (split / "New pane") without reaching into `authByProject`.
+   * Falls back to the bare local shell when the id is unknown.
+   */
+  spawnConfigFor(projectId: string): SpawnConfig {
+    const project = this.store.project(projectId);
+    if (!project) return { kind: "local" };
+    return this.spawnFor(project);
   }
 }

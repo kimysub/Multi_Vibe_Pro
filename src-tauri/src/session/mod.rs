@@ -52,25 +52,35 @@ pub trait Session: Send + Sync {
 pub fn default_shell() -> String {
     if cfg!(windows) {
         let comspec = std::env::var("COMSPEC").ok();
-        shell::resolve_windows_shell(None, shell::exe_on_path, comspec.as_deref()).program
+        // No cwd here: the host-default fallback never injects `--cd` args (only
+        // an explicit WSL request does); the process cwd set by LocalSession applies.
+        shell::resolve_windows_shell(None, shell::exe_on_path, comspec.as_deref(), None).program
     } else {
         std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())
     }
 }
 
-/// Resolves the program a local session should launch for a frontend-supplied
-/// shell tag (`"powershell"`/`"pwsh"`/`"wsl"`/`"cmd"`, or absent). A recognised
-/// tag is mapped to its program via the OS-agnostic [`shell::resolve_windows_shell`]
-/// decision layer (so Local WSL → `wsl.exe`, Local PowerShell → `powershell.exe`,
-/// etc.); an absent/unknown tag falls back to [`default_shell`] (the host default).
-/// Kept thin and pure-ish (only reads `%COMSPEC%`) so the mapping is unit-tested in
-/// `shell.rs`; the live spawn is the on-device gate.
-pub fn local_shell_program(shell: Option<&str>) -> String {
+/// Resolves the program **and args** a local session should launch for a
+/// frontend-supplied shell tag (`"powershell"`/`"pwsh"`/`"wsl"`/`"cmd"`, or
+/// absent), given the optional working dir. A recognised tag is mapped via the
+/// OS-agnostic [`shell::resolve_windows_shell`] decision layer (so Local WSL →
+/// `wsl.exe`, Local PowerShell → `powershell.exe`, etc.); an absent/unknown tag
+/// falls back to [`default_shell`] (the host default) with no args.
+///
+/// `cwd` only matters for WSL: `wsl.exe` ignores the process cwd, so the dir is
+/// turned into `--cd <dir>` args. Other shells (and the default) rely on the
+/// process cwd that `LocalSession` sets, so the dir is not threaded into them.
+/// Kept thin and pure-ish (only reads `%COMSPEC%`) so the mapping is unit-tested
+/// in `shell.rs`; the live spawn is the on-device gate.
+pub fn local_shell_choice(shell: Option<&str>, cwd: Option<&str>) -> shell::ShellChoice {
     match shell::parse_shell_kind(shell) {
         Some(kind) => {
             let comspec = std::env::var("COMSPEC").ok();
-            shell::resolve_windows_shell(Some(kind), shell::exe_on_path, comspec.as_deref()).program
+            shell::resolve_windows_shell(Some(kind), shell::exe_on_path, comspec.as_deref(), cwd)
         }
-        None => default_shell(),
+        None => shell::ShellChoice {
+            program: default_shell(),
+            args: vec![],
+        },
     }
 }

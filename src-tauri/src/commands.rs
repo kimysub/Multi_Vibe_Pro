@@ -83,7 +83,7 @@ pub struct SpawnConfig {
     pub cwd: Option<String>,
     /// Optional local shell selector (`"powershell"`/`"pwsh"`/`"wsl"`/`"cmd"`, or
     /// absent for the host default). Ignored for `kind: "ssh"`. Drives which
-    /// program `LocalSession` launches via `session::local_shell_program`.
+    /// program `LocalSession` launches via `session::local_shell_choice`.
     #[serde(default)]
     pub shell: Option<String>,
     // SSH-only:

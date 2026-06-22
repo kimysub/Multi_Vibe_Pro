@@ -362,12 +362,13 @@ export class Workstation {
     const axis = splitAxis(forced, focusedTile?.rect);
     const newId = newSessionId();
     this.layout = splitting(this.layout, focused, axis, newId);
-    // F2: a split INHERITS the focused source pane's spawn config (so an SSH
-    // project's split stays SSH in the same cwd, and a local project's split
-    // keeps its chosen shell) — falling back to the bare local default only when
-    // there is no source pane. The old `?? makeSpawnConfig()` always opened the
-    // host default shell (PowerShell on Windows), ignoring the project.
-    const inherited = spawn ?? this.panes.get(focused)?.config ?? this.makeSpawnConfig();
+    // A split spawns with the ACTIVE project's CURRENT spawn config via the
+    // project-aware makeSpawnConfig (which reads the live project from the
+    // catalog). This PRESERVES the F2 intent — an SSH project's split stays SSH,
+    // a local project's split keeps its shell — while ALSO picking up an edited
+    // working directory (the old `?? this.panes.get(focused)?.config` inherited
+    // the focused pane's FROZEN config, so an edited cwd never reached a split).
+    const inherited = spawn ?? this.makeSpawnConfig();
     this.adoptPane(newId, inherited);
     // A new split exits zoom (the geometry changed meaningfully).
     this.zoomedId = null;

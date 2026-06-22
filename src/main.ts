@@ -40,10 +40,22 @@ async function boot(): Promise<void> {
 
   const router = new PaneRouter();
 
-  // New panes (from a split / toolbar "New pane") default to the local shell;
-  // the sidebar opens a project's session via switchToProject(), and a split
-  // inherits the focused pane's spawn config (F2).
-  const makeSpawnConfig = (): SpawnConfig => ({ kind: "local" });
+  // The active project id (F1): updated on every workstation project switch via
+  // onActiveProjectChange below, and seeded from the launch project. A split /
+  // toolbar "New pane" builds its spawn config from THIS project's live config.
+  let activeProjectId = project.id;
+
+  // Late-bound sidebar reference. makeSpawnConfig (passed into the Workstation
+  // constructor below) is only INVOKED later — on a user split / "New pane",
+  // well after boot — so it can safely resolve `sidebar` lazily even though the
+  // Sidebar is constructed AFTER the Workstation.
+  let sidebar: Sidebar;
+
+  // New panes (from a split / toolbar "New pane") spawn with the ACTIVE
+  // project's current config (fresh cwd + correct kind/shell), so a split of an
+  // SSH project stays SSH (F2) and a local project's split keeps its shell —
+  // and an edited working directory propagates to NEW panes (the bug fix).
+  const makeSpawnConfig = (): SpawnConfig => sidebar.spawnConfigFor(activeProjectId);
 
   // The status bar's connection segment mirrors the sidebar's own local/ssh
   // rule (a project is local when kind === "local" or it has no host) so a local
@@ -76,9 +88,12 @@ async function boot(): Promise<void> {
       makeSpawnConfig,
       persist,
       // Reflect the active project (name + kind) in the status bar on every
-      // project switch (F1 makes the workstation project-aware).
-      onActiveProjectChange: (p) =>
-        statusBar.update({ projectName: p.name, connectionKind: displayKind(p) }),
+      // project switch (F1 makes the workstation project-aware), and track the
+      // active project id so makeSpawnConfig (split / "New pane") targets it.
+      onActiveProjectChange: (p) => {
+        activeProjectId = p.id;
+        statusBar.update({ projectName: p.name, connectionKind: displayKind(p) });
+      },
     },
     layout,
   );
@@ -88,8 +103,9 @@ async function boot(): Promise<void> {
 
   // The left sidebar drives projects + ToDos and asks the workstation to switch
   // projects. It SHARES the single CatalogStore above (selecting the restored
-  // project).
-  new Sidebar(sidebarEl, store, workstation);
+  // project). Assigned into the outer `sidebar` so makeSpawnConfig can resolve
+  // it lazily (it only runs on a user split / "New pane", after this point).
+  sidebar = new Sidebar(sidebarEl, store, workstation);
 
   // The RIGHT file/git panel (W9-4) tracks the focused pane. resolveContext maps
   // a focused session id → its ssh params + cwd: the cwd is the project whose

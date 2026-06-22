@@ -19,7 +19,7 @@ use base64::Engine;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use tauri::ipc::Channel;
 
-use crate::session::{local_shell_program, Session, SessionEvent};
+use crate::session::{local_shell_choice, shell, Session, SessionEvent};
 
 /// Read buffer / coalescing ceiling. One `read()` already coalesces what's
 /// available up to this size into a single batch (plan §2.2: keep batches
@@ -35,7 +35,7 @@ pub struct LocalSession {
 impl LocalSession {
     /// Production entry point: streams events to the frontend Channel. `shell` is
     /// the optional frontend shell tag (`"powershell"`/`"pwsh"`/`"wsl"`/`"cmd"`,
-    /// or `None` for the host default) — see [`local_shell_program`].
+    /// or `None` for the host default) — see [`local_shell_choice`].
     pub fn spawn(
         cols: u16,
         rows: u16,
@@ -69,15 +69,30 @@ impl LocalSession {
             pixel_height: 0,
         })?;
 
-        let mut cmd = CommandBuilder::new(local_shell_program(shell.as_deref()));
+        // Resolve program + args BEFORE moving `cwd`. For WSL the working dir is
+        // baked into `--cd <dir>` args (wsl.exe ignores the process cwd); every
+        // arg is a separate argv element via CommandBuilder::arg (NOT a shell
+        // line), so a user-controlled dir with spaces/metacharacters is safe —
+        // no shell-injection surface.
+        let is_wsl = shell::parse_shell_kind(shell.as_deref()) == Some(shell::ShellKind::Wsl);
+        let choice = local_shell_choice(shell.as_deref(), cwd.as_deref());
+        let mut cmd = CommandBuilder::new(choice.program);
+        for arg in choice.args {
+            cmd.arg(arg);
+        }
         // Preserve the parent environment (PATH/HOME on Unix, SystemRoot/COMSPEC
         // on Windows) — the inverse of the Catalyst strip-everything policy (plan W2).
         for (k, v) in std::env::vars() {
             cmd.env(k, v);
         }
-        if let Some(dir) = cwd {
-            if !dir.trim().is_empty() {
-                cmd.cwd(dir);
+        // Apply the process cwd only for non-WSL shells. WSL already has the dir
+        // in its `--cd` args, and a Linux path used as a Windows process cwd would
+        // fail to spawn — so it MUST be skipped here.
+        if !is_wsl {
+            if let Some(dir) = cwd {
+                if !dir.trim().is_empty() {
+                    cmd.cwd(dir);
+                }
             }
         }
 

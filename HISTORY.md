@@ -2,6 +2,39 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-23 — Fix: WSL working directory (`wsl.exe --cd`) + UI working-dir change reaches NEW sessions
+- **G1 — WSL never cd'd to the working directory** (`src-tauri/src/session/{shell.rs,mod.rs,local_session.rs}`):
+  the working dir was applied ONLY via the Windows process cwd (`CommandBuilder.cwd(dir)`), but `wsl.exe`
+  IGNORES the process cwd — it starts in the Linux `$HOME` unless launched as `wsl.exe --cd <dir>`
+  (PowerShell/pwsh/cmd DO honor the process cwd, so the bug was WSL-specific). Fix: `resolve_windows_shell`
+  now takes the cwd and, for WSL with a non-empty dir, returns `program "wsl.exe"` + `args ["--cd", <dir>]`
+  (the dir is passed VERBATIM as a single argv element via `CommandBuilder.arg` — portable-pty builds argv,
+  not a shell line, so a dir with spaces/`;`/`$(...)` cannot inject); new `local_shell_choice(shell, cwd)`
+  returns program+args; `local_session` launches the args and SKIPS the process cwd for WSL (a Linux path as
+  a Windows process cwd would fail to spawn). +4 pure shell.rs tests (cd-arg / no-arg / literal-space /
+  non-WSL-ignores-cwd).
+- **G2 — a UI working-directory edit didn't reach NEW sessions** (`src/ui/sidebar.ts`, `src/main.ts`,
+  `src/workstation.ts`): SSH cd'd correctly on first open but not after editing the dir. Three interacting
+  causes fixed: (a) the WORKING DIRECTORY commit handler persisted but never `render()`ed, so the sidebar's
+  project-row click closures kept a STALE project (old `root_directory`) → now it `render()`s after the
+  mutate; (b) `spawnFor` read the captured (stale) param → now re-reads the LIVE project via
+  `store.project(id) ?? project` for ALL fields, so even pre-render closures (switchToProject / delete
+  fallbacks) get the fresh dir; (c) `makeSpawnConfig` was a bare `{kind:'local'}` (split / "New pane" ignored
+  the project's dir AND kind) and split inherited the focused pane's FROZEN config → `makeSpawnConfig` is now
+  PROJECT-AWARE (`Sidebar.spawnConfigFor(activeProjectId)`, late-bound; main.ts tracks the active project via
+  `onActiveProjectChange`), and `split()` uses `spawn ?? makeSpawnConfig()` so a split opens in the project's
+  CURRENT dir and keeps its connection kind (F2 intent preserved via the project-aware config).
+- **Contract**: re-clicking the already-active project still only refocuses (never kills/respawns a running
+  shell — can't retroactively cd a live shell); only NEW panes pick up the edited dir. SSH stays NON-persistent
+  (architect-verified: no tmux re-attach today, so a fresh SSH spawn always bakes the new cwd — no tmux_id/
+  persistent added, which would have reintroduced a `-A` re-attach hazard). SSH secrets remain in-memory only.
+- **Architect THOROUGH review: APPROVED** (no P0/P1; WSL argv injection-safe; the late-bound makeSpawnConfig
+  provably can't crash since `mount()` runs after the sidebar is assigned; all 8 correctness/security checks
+  pass). **Deslop**: fixed two stale `local_shell_program` → `local_shell_choice` doc references.
+- **Gates**: `cargo test` 107/0 (+4 WSL tests) · `npm run build` green · `npm run test:unit` 55/0 ·
+  Playwright smoke: editing the working dir retains the value after commit+render and a split goes 1→2 panes
+  (new pane built from the project-aware config). Live WSL/SSH cd behavior is the on-device gate (Windows).
+
 ## 2026-06-23 — Feature: project DELETE (Mac parity; was missing) + confirm + project-aware teardown
 - **Project delete was NOT implemented** — the per-project "⋯" menu had only Rename/Duplicate, and there was
   no removeProject/teardown anywhere. Added a proper delete that mirrors the Mac app (Terminal_app
