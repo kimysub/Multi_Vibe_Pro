@@ -9,6 +9,7 @@
 //! thread.
 
 pub mod local_session;
+pub mod shell;
 pub mod ssh_session;
 
 use async_trait::async_trait;
@@ -42,15 +43,17 @@ pub trait Session: Send + Sync {
     async fn close(&self);
 }
 
-/// Picks the local shell. ConPTY-hosted on Windows (W2 will refine the
-/// pwsh → powershell → cmd preference + env passthrough); `$SHELL` on Unix.
+/// Picks the local shell program. On Windows: `pwsh.exe` → `powershell.exe` →
+/// `%COMSPEC%`/`cmd.exe` via the pure `shell::resolve_windows_shell` (W2). On
+/// Unix: `$SHELL`. Written with a runtime `cfg!(windows)` branch (not `#[cfg]`)
+/// so the Windows selection path — built from OS-agnostic helpers — is
+/// type-checked on every host, even though a Windows cross-build is blocked on
+/// this dev box (ring's C build needs the MSVC headers; see `shell.rs`).
 pub fn default_shell() -> String {
-    #[cfg(windows)]
-    {
-        std::env::var("COMSPEC").unwrap_or_else(|_| "powershell.exe".to_string())
-    }
-    #[cfg(not(windows))]
-    {
+    if cfg!(windows) {
+        let comspec = std::env::var("COMSPEC").ok();
+        shell::resolve_windows_shell(None, shell::exe_on_path, comspec.as_deref()).program
+    } else {
         std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())
     }
 }

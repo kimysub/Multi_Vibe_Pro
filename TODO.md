@@ -15,7 +15,8 @@
 - [x] **W1** — russh connect → `check_server_key` TOFU (ported `hostkey` verifier wired) → publickey + password + multi-round keyboard-interactive auth. OpenSSH key import (ed25519, incl. passphrase). `Config.keepalive_interval` (15s). `SshSession` behind the unified async `Session` trait; one owning task per connection (bounded mpsc). In-process russh fixture + 13 tests (50 total green). No C toolchain (`cargo tree` clean).
   - [ ] **W1 follow-up** — exercise MFA against a real keyboard-interactive server (manual gate); rsa/passphrase import paths beyond ed25519.
 - [ ] **W1** — wire `secrets` OS-vault persistence (keyring → Credential Manager; DPAPI file for large keys, the ~2.5 KB CredMan limit). *Key parsing/import is done (`secrets/key_store.rs`); persistence still deferred (keyring v4 per-target feature flags).*
-- [ ] **W2** — ConPTY hardening: pwsh→powershell→cmd selection + env passthrough (`SystemRoot`/`COMSPEC`), resize quirk, Win10 1809+ gate, teardown race. Validate on real Windows.
+- [x] **W2 (pure-logic slice)** — `session/shell.rs`: shell resolver (pwsh→powershell→cmd, WSL opt-in), `conpty_available` (Win10 1809 / build ≥17763) gate, `essential_windows_env_keys` policy, `exe_on_path`; `default_shell()` wired via runtime `cfg!(windows)` so it type-checks on macOS. 9 tests (59 total green). Env passthrough already preserves the full parent env (W0).
+  - [ ] **W2 on-device (Windows/CI)** — wire the OS-build-number retrieval (RtlGetVersion) into a spawn preflight calling `conpty_available`; verify the LIVE ConPTY runtime (real pwsh/cmd spawn, `ResizePseudoConsole` repaint quirk, slave-then-master teardown). Blocked from macOS cross-check by `ring`'s C build needing MSVC headers.
 
 ## P1 — persistence + multi-session
 - [ ] **W3** — `ConnectionPool`: one russh handle per host:port:user, N channels; dead-transport eviction; one owning task per handle (bounded mpsc).

@@ -2,6 +2,30 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-22 — W2: local Windows shell hardening (pure-logic slice)
+- **`session/shell.rs`** (new, fully unit-tested on macOS): `resolve_windows_shell`
+  (pwsh.exe → powershell.exe → %COMSPEC%/cmd.exe; WSL opt-in only, never auto),
+  `conpty_available(build)` (Win10 1809 / build ≥ 17763 gate), the
+  `essential_windows_env_keys` policy (SystemRoot/COMSPEC/PATH/USERPROFILE/TEMP —
+  guards a future strip regression; PowerShell without SystemRoot fails 0x8009001d),
+  and `exe_on_path` (OS-agnostic PATH probe). 9 new tests.
+- **`default_shell()`** now routes the Windows path through the resolver via a
+  runtime `cfg!(windows)` branch (NOT `#[cfg]`), so the Windows selection logic is
+  built from OS-agnostic helpers and **type-checked on macOS** even though a
+  Windows cross-build is blocked here. `LocalSession` env passthrough already
+  preserves the full parent env (W0); the policy list now documents the invariant.
+- **FINDING:** a Windows cross-check from macOS is blocked — `ring` compiles C
+  (curve25519.c via cc-rs) needing the MSVC/Windows headers, so
+  `cargo check --target x86_64-pc-windows-msvc` can't type-check here. (On a real
+  Windows/MSVC box ring builds fine — the no-OpenSSL/libssh2 claim holds.)
+- **On-device manual gates (not CI here):** the LIVE ConPTY runtime — actual
+  pwsh/cmd spawn, `ResizePseudoConsole` repaint quirk, slave-then-master teardown —
+  AND the OS-build-number retrieval feeding `conpty_available` (Windows-only
+  RtlGetVersion FFI) are deferred to a Windows build/CI rather than shipped as
+  unverifiable FFI. The gate's decision logic ships + is tested.
+- **Gates**: `cargo test` (50 baseline + 9 new) green · `cargo build` 0 warnings ·
+  `npm run build` unaffected (no frontend change).
+
 ## 2026-06-22 — W1: a real SSH terminal (russh connect + TOFU + auth + key import)
 - **SSH engine** (`ssh/`): `handler.rs` implements russh `client::Handler::check_server_key`
   delegating to the ported `hostkey::HostKeyVerifier` against the shared
