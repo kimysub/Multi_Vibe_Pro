@@ -204,10 +204,10 @@ pub fn make_tmux_id(project_name: &str) -> String {
 /// A short lowercase-alphanumeric uniqueness suffix for a tmux id.
 fn random_suffix(length: usize) -> String {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     (0..length)
         .map(|_| {
-            let idx = rng.gen_range(0..ALPHABET.len());
+            let idx = rng.random_range(0..ALPHABET.len());
             ALPHABET[idx] as char
         })
         .collect()

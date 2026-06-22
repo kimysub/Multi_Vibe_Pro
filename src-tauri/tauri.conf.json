@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "multi_vibe_pro",
+  "productName": "Multi Vibe Pro",
   "version": "0.1.0",
   "identifier": "com.youngkim.multivibepro",
   "build": {
@@ -13,7 +13,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "multi_vibe_pro",
+        "title": "Multi Vibe Pro",
         "width": 800,
         "height": 600
       }

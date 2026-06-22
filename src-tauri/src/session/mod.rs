@@ -19,14 +19,6 @@ pub enum SessionEvent {
     Closed { error: Option<String> },
 }
 
-/// Inbound control command to a running session's owner (W1 wires this over a
-/// bounded mpsc; the local PTY currently applies them synchronously).
-pub enum Cmd {
-    Write(Vec<u8>),
-    Resize { cols: u16, rows: u16 },
-    Close,
-}
-
 /// Picks the local shell. ConPTY-hosted on Windows (W2 will refine the
 /// pwsh → powershell → cmd preference + env passthrough); `$SHELL` on Unix.
 pub fn default_shell() -> String {
