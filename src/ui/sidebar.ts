@@ -18,6 +18,7 @@ import {
   CatalogStore,
   makeProject,
   makeLocalProject,
+  freshLocalProject,
   setWorkingDir,
   renameProject,
   duplicateProject,
@@ -36,6 +37,16 @@ export interface SidebarWorkstation {
    * pane the project needs.
    */
   switchToProject(project: Project, spawnFor: () => SpawnConfig): void;
+  /**
+   * Tear down an entire project's arrangement (disposing each pane reaps its
+   * backend). When deleting the ACTIVE project, `fallback` MUST be a surviving
+   * project to mount first (keeping the layout non-null); pass null for a
+   * non-active deletion or the last-project case.
+   */
+  deleteProject(
+    projectId: string,
+    fallback: { project: Project; spawnFor: () => SpawnConfig } | null,
+  ): void;
 }
 
 /** The connection types the creation flow offers. */
@@ -356,8 +367,8 @@ export class Sidebar {
       this.render();
     });
 
-    // A per-project "⋯" actions menu (Rename / Duplicate). Clicking the trigger
-    // toggles a small popover without selecting/opening the project.
+    // A per-project "⋯" actions menu (Rename / Duplicate / Delete). Clicking the
+    // trigger toggles a small popover without selecting/opening the project.
     const menu = el("div", "project-menu");
     const trigger = el("button", "project-menu-trigger", "⋯");
     trigger.type = "button";
@@ -382,7 +393,13 @@ export class Sidebar {
         e.stopPropagation();
         this.duplicate(project);
       });
-      popover.append(rename, duplicate);
+      const remove = el("button", "project-menu-item delete", "Delete");
+      remove.type = "button";
+      remove.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.confirmDelete(project);
+      });
+      popover.append(rename, duplicate, remove);
       menu.append(popover);
     }
 
@@ -407,6 +424,58 @@ export class Sidebar {
     const clone = duplicateProject(project);
     this.openMenuProjectId = null;
     this.store.createProject(clone); // appends, selects, and persists
+    this.render();
+  }
+
+  /**
+   * Delete a project: confirm, tear down its panes (each pane.dispose() reaps its
+   * backend — NO separate reap), drop its in-memory SSH secret, remove it from the
+   * catalog, then settle the selection. The order matters:
+   *  1) confirm (same window.confirm gate the pane close uses);
+   *  2) compute the fallback from PRE-delete state (so the active-deletion case
+   *     can mount a survivor FIRST, keeping the workstation's layout non-null);
+   *  3) workstation.deleteProject — switch-first-then-dispose for an active delete;
+   *  4) drop the in-memory auth (secrets never persist anyway);
+   *  5) store.deleteProject — remove from the catalog + re-point selection;
+   *  6) Policy B: deleting the LAST project recreates a fresh local one and
+   *     switches to it (so the workstation never sits with a null layout);
+   *     otherwise re-select the fallback for an active deletion (a non-active
+   *     deletion leaves the selection unchanged).
+   */
+  private confirmDelete(project: Project): void {
+    const ok = window.confirm(
+      `Delete project "${project.name}"? Its sessions will be terminated.`,
+    );
+    if (!ok) {
+      this.openMenuProjectId = null;
+      this.render();
+      return;
+    }
+
+    // Fallback is computed from PRE-delete state.
+    const remaining = this.store.projects.filter((p) => p.id !== project.id);
+    const isActiveDeletion = project.id === this.store.selectedProjectId;
+    const fallbackProject = remaining[0] ?? null;
+    const fallback =
+      isActiveDeletion && fallbackProject
+        ? { project: fallbackProject, spawnFor: () => this.spawnFor(fallbackProject) }
+        : null;
+
+    this.workstation.deleteProject(project.id, fallback);
+    this.authByProject.delete(project.id);
+    this.store.deleteProject(project.id);
+
+    if (remaining.length === 0) {
+      // Policy B: never leave the workstation projectless — recreate + switch to a
+      // fresh local project (createProject selects + persists it).
+      const fresh = freshLocalProject();
+      this.store.createProject(fresh);
+      this.workstation.switchToProject(fresh, () => this.spawnFor(fresh));
+    } else if (isActiveDeletion && fallbackProject) {
+      this.store.select(fallbackProject.id);
+    }
+
+    this.openMenuProjectId = null;
     this.render();
   }
 

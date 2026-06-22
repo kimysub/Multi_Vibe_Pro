@@ -34,6 +34,7 @@ import { Pane, SpawnConfig, FONT_MIN, FONT_MAX, FONT_DEFAULT } from "./term/pane
 import { PaneRouter } from "./router";
 import { installShortcuts, ChordAction } from "./shortcuts";
 import { loadCatalog, Catalog, Project } from "./ipc";
+import { freshLocalProject } from "./ui/projectMutations";
 
 /** Gap (points) between tiled panes; also the divider hit/visual band width. */
 const SPACING = 6;
@@ -612,6 +613,53 @@ export class Workstation {
     this.onActiveProjectChange?.(project);
   }
 
+  /**
+   * Tear down an ENTIRE project's arrangement: dispose every pane it owns (each
+   * pane.dispose() reaps its backend via invoke("close")), remove the leaf divs,
+   * unregister from the router, and drop the arrangement. When deleting the ACTIVE
+   * project, `fallback` MUST be provided so a surviving project is mounted FIRST
+   * (keeping `this.layout` non-null); `fallback` is null for a NON-active deletion
+   * or the last-project case. A never-opened project (no arrangement) is a no-op.
+   */
+  deleteProject(
+    projectId: string,
+    fallback: { project: Project; spawnFor: () => SpawnConfig } | null,
+  ): void {
+    const isActive = projectId === this.activeProjectId;
+
+    // (A) Deleting the ACTIVE project: switch to the surviving fallback FIRST so
+    // this.layout/activeProjectId re-point at it and the deleted project's tiles
+    // are hidden — switch-first-then-dispose keeps this.layout non-null through
+    // teardown (disposing first would leave it pointing at the deleted tree).
+    if (isActive && fallback !== null) {
+      this.switchToProject(fallback.project, fallback.spawnFor);
+    }
+
+    // (B,C) Nuke the deleted project's whole tree directly (NOT via removing()/
+    // removePane — we drop every leaf it owns, not collapse a sibling).
+    const arr = this.arrangements.get(projectId);
+    if (arr) {
+      for (const id of arr.leafIds) {
+        const pane = this.panes.get(id);
+        pane?.dispose();
+        this.panes.delete(id);
+        this.router.unregister(id);
+        this.leafEls.get(id)?.remove();
+        this.leafEls.delete(id);
+        if (this.zoomedId === id) this.zoomedId = null;
+      }
+      this.arrangements.delete(projectId);
+    }
+
+    // (D) Last-project signal (active deletion with no surviving fallback): clear
+    // the active id so a stray persistNow no-ops. The workstation does NOT create
+    // a project or touch the catalog — the sidebar handles Policy B by creating +
+    // switching a fresh project immediately after.
+    if (isActive && fallback === null) {
+      this.activeProjectId = null;
+    }
+  }
+
   /** Look up the live pane for a session id (read-only; used by the file panel
    *  to read the focused pane's spawn config). Returns null when not adopted. */
   paneFor(sessionId: string | null): Pane | null {
@@ -679,17 +727,7 @@ export async function bootstrapCatalog(): Promise<BootstrapResult> {
   // Fresh launch: one local pane.
   const rootId = newSessionId();
   const layout = leaf(rootId);
-  const freshProject: Project = project ?? {
-    id: crypto.randomUUID(),
-    name: "Local",
-    host: "",
-    port: 0,
-    username: "",
-    root_directory: "",
-    sessions: [],
-    pane_layout: null,
-    focused_session_id: null,
-  };
+  const freshProject: Project = project ?? freshLocalProject();
   return {
     layout,
     focusedId: rootId,

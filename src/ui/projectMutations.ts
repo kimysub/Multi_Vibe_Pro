@@ -86,6 +86,17 @@ export function makeLocalProject(input: NewLocalInput): Project {
   };
 }
 
+/**
+ * Build the default fresh LOCAL project ("Local", host default shell). PURE.
+ * Used by `bootstrapCatalog` for a fresh/empty launch and by the sidebar's
+ * last-project deletion (Policy B): deleting the final project immediately
+ * recreates one of these so the workstation never sits with a null layout.
+ * Delegates to `makeLocalProject` so the local-project shape lives in one place.
+ */
+export function freshLocalProject(): Project {
+  return makeLocalProject({ name: "Local", shell: "", rootDirectory: "" });
+}
+
 /** Append a project. PURE — returns a new catalog. */
 export function addProject(catalog: Catalog, project: Project): Catalog {
   return { projects: [...catalog.projects, project] };
@@ -96,6 +107,11 @@ export function replaceProject(catalog: Catalog, project: Project): Catalog {
   return {
     projects: catalog.projects.map((p) => (p.id === project.id ? project : p)),
   };
+}
+
+/** Remove a project by id (no-op if absent). PURE — returns a new catalog. */
+export function removeProject(catalog: Catalog, projectId: string): Catalog {
+  return { projects: catalog.projects.filter((p) => p.id !== projectId) };
 }
 
 /** Set a project's working directory (trimmed). PURE — returns a new project.

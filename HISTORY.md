@@ -2,6 +2,38 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-23 — Feature: project DELETE (Mac parity; was missing) + confirm + project-aware teardown
+- **Project delete was NOT implemented** — the per-project "⋯" menu had only Rename/Duplicate, and there was
+  no removeProject/teardown anywhere. Added a proper delete that mirrors the Mac app (Terminal_app
+  ProjectListView.swift).
+- **Pure + store layer** (`src/ui/projectMutations.ts`, `src/ui/catalogStore.ts`): pure
+  `removeProject(catalog, id)` (filters, no mutation) + `CatalogStore.deleteProject(id)` (persists via
+  save_catalog, fixes a dangling selection). Unit-tested.
+- **Project-aware Workstation teardown** (`src/workstation.ts` `deleteProject(projectId, fallback)`): disposes
+  EVERY pane the project owns — `pane.dispose()` already reaps the backend via `invoke("close")`, so no
+  separate SSH reap — removing each leaf div, unregistering from the router, clearing zoom, and dropping the
+  arrangement. Under Approach B even a hidden/non-active project's panes are live, so they're torn down too
+  (no leaked tmux/PTY/DOM). **Deleting the ACTIVE project switches to the fallback project FIRST** (mounts a
+  valid layout) THEN disposes the deleted panes (switch-first-then-dispose) — the survivor's panes are never
+  touched (leaf ids are unique per arrangement → view-identity rule holds).
+- **Last-project = Policy B** (architect-chosen over a nullable-empty-state): deleting the only project makes
+  the sidebar create a fresh default local project (`freshLocalProject()`) and `switchToProject` it, so the
+  app shows a clean local shell instead of an empty void and the non-null `layout` invariant is preserved.
+- **Sidebar** (`src/ui/sidebar.ts`, `src/styles.css`): "Delete" item (danger-red) in the "⋯" menu, with a
+  `window.confirm` matching the close-pane pattern. Wiring order: confirm → compute fallback from PRE-delete
+  state → `workstation.deleteProject(id, fallback)` → `authByProject.delete(id)` (drop the in-memory SSH
+  secret) → `store.deleteProject(id)` → (last project: create+switch fresh | else: re-select fallback) →
+  render. Secrets never persist; a recreated project gets a fresh uuid so it can't inherit a stale secret.
+- **Architect THOROUGH review: APPROVED** (no P0/P1; switch-first ordering, view-identity, backend-reap
+  completeness, and in-memory secret cleanup all verified). **Deslop**: relocated the pure `freshLocalProject`
+  out of workstation.ts into projectMutations.ts (delegating to `makeLocalProject` — kills a duplicated
+  literal, fixes port 0→22) so the sidebar no longer imports a factory from the heavy workstation module.
+- **Side fix**: `freshLocalProject` now carries `kind:"local"`, so the default project's status bar correctly
+  reads "Local" (not "SSH").
+- **Gates**: `npm run build` green · `npm run test:unit` 55/0 (+1 removeProject test) · `src-tauri` untouched
+  (cargo 103/103) · Playwright screenshot confirms the ⋯ menu shows Rename/Duplicate/Delete. Live
+  delete/reap/last-project recreation is the on-device gate (Windows).
+
 ## 2026-06-22 — Fix: project = saved sessions (restore on click) · split inherits project config · fullscreen clip + status bar
 - **F1 — clicking a project RESTORES its saved sessions/layout, not a new session every time**
   (`src/workstation.ts`, `src/layout/paneLayout.ts`, `src/ui/{sidebar,projectMutations,catalogStore}.ts`,

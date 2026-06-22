@@ -7,14 +7,16 @@
 // graceful, never-throwing saveCatalog persistence.
 
 import { Catalog, Project, saveCatalog } from "../ipc";
-import { addProject, replaceProject } from "./projectMutations";
+import { addProject, replaceProject, removeProject } from "./projectMutations";
 
 export {
   makeProject,
   makeLocalProject,
+  freshLocalProject,
   localShellLabel,
   addProject,
   replaceProject,
+  removeProject,
   setWorkingDir,
   renameProject,
   duplicateProject,
@@ -72,6 +74,19 @@ export class CatalogStore {
   /** Replace a project in place and persist (does not change selection). */
   updateProject(project: Project): void {
     this.catalog = replaceProject(this.catalog, project);
+    this.save();
+  }
+
+  /**
+   * Delete a project by id and persist. When the deleted id was the selected
+   * one, re-point the selection to the first surviving project (or null when the
+   * catalog is now empty). No-op (other than a redundant save) for an unknown id.
+   */
+  deleteProject(id: string): void {
+    this.catalog = removeProject(this.catalog, id);
+    if (this.selectedId === id) {
+      this.selectedId = this.catalog.projects[0]?.id ?? null;
+    }
     this.save();
   }
 

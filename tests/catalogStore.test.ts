@@ -15,6 +15,7 @@ import {
   localShellLabel,
   addProject,
   replaceProject,
+  removeProject,
   setWorkingDir,
   renameProject,
   duplicateProject,
@@ -105,6 +106,34 @@ test("replaceProject swaps by id and is a no-op for an unknown id", () => {
   const same = replaceProject(cat, sampleProject({ id: "ghost", name: "Nope" }));
   assert.equal(same.projects.length, 1);
   assert.equal(same.projects[0].name, "Old");
+});
+
+test("removeProject removes the target, keeps others, no-ops on unknown, no mutation", () => {
+  const a = sampleProject({ id: "a", name: "A" });
+  const b = sampleProject({ id: "b", name: "B" });
+  const c = sampleProject({ id: "c", name: "C" });
+  const cat: Catalog = { projects: [a, b, c] };
+
+  // Removes only the target, preserving the others' order.
+  const after = removeProject(cat, "b");
+  assert.deepEqual(
+    after.projects.map((p) => p.id),
+    ["a", "c"],
+    "only the target is removed; survivors keep their order",
+  );
+
+  // Unknown id is a no-op (all survive).
+  const unchanged = removeProject(cat, "ghost");
+  assert.deepEqual(
+    unchanged.projects.map((p) => p.id),
+    ["a", "b", "c"],
+    "unknown id removes nothing",
+  );
+
+  // The input catalog is never mutated.
+  assert.equal(cat.projects.length, 3, "input catalog is not mutated");
+  assert.notEqual(after, cat, "returns a new catalog object");
+  assert.notEqual(after.projects, cat.projects, "returns a new projects array");
 });
 
 test("setWorkingDir trims and replaces root_directory without mutating input", () => {

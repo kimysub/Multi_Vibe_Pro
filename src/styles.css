@@ -238,6 +238,15 @@ body {
   color: #fff;
 }
 
+.project-menu-item.delete {
+  color: #f87171;
+}
+
+.project-menu-item.delete:hover {
+  background-color: #b91c1c;
+  color: #fff;
+}
+
 /* Working-directory editor (plan F2). */
 .working-dir-form {
   display: flex;
