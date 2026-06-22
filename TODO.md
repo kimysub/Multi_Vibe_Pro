@@ -19,13 +19,14 @@
   - [ ] **W2 on-device (Windows/CI)** — wire the OS-build-number retrieval (RtlGetVersion) into a spawn preflight calling `conpty_available`; verify the LIVE ConPTY runtime (real pwsh/cmd spawn, `ResizePseudoConsole` repaint quirk, slave-then-master teardown). Blocked from macOS cross-check by `ring`'s C build needing MSVC headers.
 
 ## P1 — persistence + multi-session
-- [ ] **W3** — `ConnectionPool`: one russh handle per host:port:user, N channels; dead-transport eviction; one owning task per handle (bounded mpsc).
-- [ ] **W4** — reconnect / re-attach: on `Closed`, offer reconnect; re-`spawn` with the same `tmuxId` so `tmux new-session -A` re-attaches; no auto-retry on permanent failures.
-- [ ] **W5** — transparent tmux persistence end-to-end (the builders are ported; wire them into `open_shell`).
-- [ ] **W6** — SFTP provisioner (Mac parity): port `RemoteCommandRunner`/`RemoteFileTransfer`/`SessionReaper`/`TmuxProvisioner`; bundle the SHA-256-pinned musl static binaries; dual-hash gate; `kill-session` on explicit close.
+- [x] **W3** — `ConnectionPool` (`ssh/pool.rs`): one russh handle per host:port:user, N channels via mpsc+oneshot; one owning task per handle; idle 2s-poll dead-transport eviction. Fixture-tested (1 connection for 2 panes, sibling survives close, eviction reconnects).
+- [x] **W4** — reconnect: pure `classify_disconnect` (`ssh/reconnect.rs`: AuthRejected/HostKeyMismatch→Permanent, drop/clean→Retryable) + typed `ConnectError` cause; frontend shows a reconnect banner on `Closed` and re-spawns the same `tmux_id` (tmux `-A` re-attaches).
+- [x] **W5** — tmux wire-in: `SshSession::open_shell` uses `launcher::persistent_command(tmux_id)` when persistent; plain shell otherwise (honest `persistence_available`). Fixture-tested.
+- [x] **W6** — SFTP provisioner (Mac parity): ported `remote/command_runner.rs` (exec→EOF), `remote/file_transfer.rs` (SFTP write via `russh-sftp`: `request_subsystem("sftp")` → `SftpSession::new(channel.into_stream())` → CREATE|TRUNCATE|WRITE + 0755 + chmod), `remote/reaper.rs` + `reap_session` command (`tmux kill-session` on explicit close, best-effort), `tmux/binary_catalog.rs` (manifest + local SHA-256 verify), `tmux/provisioner.rs` (`uname -sm` covered/uncovered table + dual-hash gate: pin NEVER in the remote-hash command + strict `tmux -V`). Bundled binaries shipped via `tauri.conf.json` `bundle.resources`. 18 hermetic tests incl. the bundled-asset-integrity check (real `resources/tmux/` bytes == manifest pins); **93 cargo tests total, 0 warnings, `cargo tree` clean**.
+  - [ ] **W6 on-device (Windows, manual gate)** — LIVE SFTP upload to a real tmux-less Linux remote: verify the upload + remote re-hash + `tmux -V`. (An in-process `russh-sftp` round-trip in the fixture was deferred — server-side SFTP handler balloons test-only machinery; pure tests + this gate cover it.)
 
 ## P2 — the workstation
-- [ ] **W7** — multi-pane split tiling (wire the ported `PaneLayout`), focus/zoom/close, Windows-safe Cmd/Ctrl chords (NOT `Ctrl+[`/`]` — they are ESC/GS; use `Ctrl+Tab`), persisted catalog.
+- [x] **W7** — multi-pane tiling (`layout/paneLayout.ts` mirror of the Rust algebra; one stable div per leaf), focus/zoom/close, Windows-safe chords (`Ctrl+Alt+arrows` focus, `Ctrl+Tab` cycle; reserved-collision guard for `Ctrl+[`/`]`/`\`), persisted catalog (`load/save_catalog`), reconnect banner. 20 TS tests + npm build green.
 - [ ] **W0 (revisit under real load)** — IPC flow control: drain-ack credit window + a 60-second sustained-flood test on WebView2; tune the batch cap.
 
 ## P3 — ship it

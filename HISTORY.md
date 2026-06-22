@@ -2,6 +2,56 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-22 — W6: tmux SFTP provisioner (Mac parity)
+- **`remote/command_runner.rs`** (≙ Swift `RemoteCommandRunner`): one-shot exec
+  over a THROWAWAY session channel on the shared W3 pool — `channel.exec` then
+  collect `Data`+`ExtendedData` (PTY-merged stdout+stderr) to EOF/Close,
+  CR-stripped. 20s wall-clock watchdog. No PTY, no shell, no interactive loop.
+- **`remote/file_transfer.rs`** (≙ Swift `RemoteFileTransfer.sftpWriteFile`): SFTP
+  write via `russh-sftp`. Opens the subsystem with
+  `channel.request_subsystem(true, "sftp")` then `SftpSession::new(channel.into_stream())`,
+  writes with `open_with_flags_and_attributes(CREATE|TRUNCATE|WRITE, perms=0o100755)`,
+  `write_all` + `shutdown`, then a belt-and-suspenders `set_metadata` chmod (some
+  servers apply open-time attrs through the umask).
+- **`remote/reaper.rs`** (≙ Swift `SessionReaper`): `tmux kill-session` via
+  `launcher::kill_command` over the command runner, in a detached `tokio::spawn` —
+  best-effort, non-blocking, errors swallowed (a failed reap never breaks the UI
+  close path). Wired into a new `reap_session` Tauri command (registered in
+  `lib.rs`); no-op for local shells (the frontend doesn't call it for them).
+- **`tmux/binary_catalog.rs`** (≙ Swift `TmuxBinaryCatalog`): loads
+  `resources/tmux/tmux-manifest.json` + the bundled musl statics; `payload(host)`
+  re-verifies the bundled bytes' SHA-256 against the manifest pin BEFORE they leave
+  the device (corrupt bundle / git-lfs pointer → typed `CorruptPayload`). Tests
+  read the real `src-tauri/resources/tmux/`; runtime resolves via Tauri's resource
+  path. `should_offer_install` ports the honest absent+covered decision.
+- **`tmux/provisioner.rs`** (≙ Swift `TmuxProvisioner`): `uname -sm` parse
+  (Linux x86_64/aarch64 covered; Darwin parses-but-uncovered → honest "persistence
+  unavailable"; unknown OS/arch → None). Provision = `mkdir -p` → SFTP write
+  (0755) → **DUAL-HASH GATE**: re-hash on the remote (`sha256sum || shasum -a 256`;
+  the pin is NEVER in the command — a PTY echo would false-match — guarded by a
+  test asserting `parse_sha256(command) == None`), remove-on-mismatch, then a
+  STRICT `tmux -V` gate (`prints_tmux_version` requires a `tmux <ver>` line, so the
+  "…/tmux: cannot execute binary file" error path does NOT false-pass). The
+  provisioned path `$HOME/.local/terminalapp/bin/tmux` already matches
+  `launcher`'s fallback chain.
+- **`tauri.conf.json`**: `bundle.resources` ships the two binaries + manifest.
+- **Tests (hermetic, macOS)**: 18 new pure-logic tests — uname covered/uncovered
+  table, all provisioner command strings, the no-pin-in-hash-command safety
+  property, the kill-session command, the strict `-V` gate, sha256-from-PTY-noise,
+  and **the asset-integrity test** (`bundled_binaries_match_manifest_pins`:
+  computes sha2 over the real `resources/tmux/` files, asserts == the manifest
+  pins — proves the shipped bytes are exactly the pinned ones).
+- **DEFERRED to the on-device Windows gate (manual)**: a LIVE SFTP upload to a real
+  tmux-less Linux remote (verify upload + remote re-hash + `-V`). An in-process
+  `russh-sftp` round-trip in the test fixture was assessed and SKIPPED — the
+  server side needs a ~200-line stateful SFTP protocol handler wired into the
+  fixture's subsystem request; that balloons test-only machinery for little added
+  confidence over the pure tests, so per the W6 plan it rides the on-device gate.
+- **Gates**: `cargo test` **93 passed / 0 failed** (75 baseline + 18 W6) · `cargo build`
+  **0 warnings** · `cargo tree` clean (no openssl-sys/aws-lc-sys/libssh2-sys; ring +
+  russh-sftp present) · `npm run build` green · `npm run test:unit` **20/20** (src/
+  untouched).
+
 ## 2026-06-22 — W2: local Windows shell hardening (pure-logic slice)
 - **`session/shell.rs`** (new, fully unit-tested on macOS): `resolve_windows_shell`
   (pwsh.exe → powershell.exe → %COMSPEC%/cmd.exe; WSL opt-in only, never auto),

@@ -40,6 +40,9 @@ pub fn run() {
             commands::write,
             commands::resize,
             commands::close,
+            commands::reap_session,
+            commands::load_catalog,
+            commands::save_catalog,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

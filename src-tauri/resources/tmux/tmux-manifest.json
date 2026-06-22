@@ -1,0 +1,7 @@
+{
+  "tmuxVersion": "3.5a",
+  "binaries": [
+    { "os": "Linux", "arch": "x86_64", "file": "tmux-linux-x86_64", "sha256": "079271c9b210ec023d6549c1186cdbe25b6d802d235b1cf32ccb0e4b9b71cd24" },
+    { "os": "Linux", "arch": "arm64", "file": "tmux-linux-aarch64", "sha256": "42509ae3bc8a5588ef379852e301368abe56acd369819700449a498dc59e9f57" }
+  ]
+}

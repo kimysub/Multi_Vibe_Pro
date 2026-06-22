@@ -5,9 +5,12 @@
 //   JS  -> Rust: term.onData (UTF-8) / term.onBinary (latin1) -> invoke("write")
 //                term.onResize -> invoke("resize")
 //
-// WebGL renderer with a DOM fallback on context loss. The xterm IME path handles
-// Hangul/CJK composition for free (the hard Mac problem); on-device validation
-// is W8.
+// A pane attaches to a CALLER-OWNED container div keyed by a stable frontend
+// session id (`sessionId`). The container is created once by the layout and is
+// NEVER recreated on re-layout, so the live xterm + WebGL context survive
+// split/close/resize (the single-flat-ForEach identity rule, plan W7 AC2). The
+// backend spawn id is separate (returned by `spawn`); reconnect re-spawns with
+// the SAME ssh params + tmux_id to re-attach the live tmux session (W4).
 
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -21,8 +24,7 @@ type SessionEvent =
 
 /**
  * How an SSH session authenticates — mirrors the Rust `commands::SshAuth`
- * (serde `tag = "method"`, lowercased). W1 wires password + key import; a full
- * connect UI lands later.
+ * (serde `tag = "method"`, lowercased).
  */
 export type SshAuth =
   | { method: "password"; password: string }
@@ -31,7 +33,8 @@ export type SshAuth =
 /**
  * SSH connection parameters — mirrors the Rust `commands::SshSpawnParams`.
  * Field names are snake_case to match serde deserialization of the nested
- * `config` object (Tauri only camel→snake-cases top-level command args).
+ * `config` object (Tauri only camel->snake-cases top-level command args).
+ * `tmux_id` + `persistent` drive transparent tmux re-attach on reconnect.
  */
 export interface SshSpawnParams {
   host: string;
@@ -39,6 +42,8 @@ export interface SshSpawnParams {
   username: string;
   auth: SshAuth;
   launch_command?: string;
+  persistent?: boolean;
+  tmux_id?: string;
 }
 
 /**
@@ -50,6 +55,10 @@ export type SpawnConfig =
   | { kind?: "local"; cwd?: string }
   | { kind: "ssh"; ssh: SshSpawnParams };
 
+export const FONT_MIN = 8;
+export const FONT_MAX = 28;
+export const FONT_DEFAULT = 13;
+
 function base64ToBytes(b64: string): Uint8Array {
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);
@@ -59,75 +68,250 @@ function base64ToBytes(b64: string): Uint8Array {
   return bytes;
 }
 
+/** Callbacks the layout supplies so a pane can report focus + lifecycle. */
+export interface PaneCallbacks {
+  /** Called on user interaction (click / keystroke) so the layout focuses us. */
+  onRequestFocus: (sessionId: string) => void;
+}
+
 /**
- * Creates a terminal in `container` and connects it to a session. Defaults to a
- * local shell; pass an SSH `SpawnConfig` to open a russh-backed session (W1).
+ * A live terminal pane. Created ONCE per frontend session id; the layout moves
+ * its `container` element around the DOM and resizes it, but never recreates it.
  */
-export async function createPane(
-  container: HTMLElement,
-  spawn: SpawnConfig = { kind: "local" },
-): Promise<void> {
-  const term = new Terminal({
-    fontFamily: "'D2Coding', 'Menlo', 'Consolas', 'DejaVu Sans Mono', monospace",
-    fontSize: 13,
-    cursorBlink: true,
-    allowProposedApi: true,
-    theme: { background: "#1e1e1e", foreground: "#e6e6e6" },
-  });
+export class Pane {
+  readonly sessionId: string;
+  readonly container: HTMLElement;
+  private readonly term: Terminal;
+  private readonly fit: FitAddon;
+  private readonly channel: Channel<SessionEvent>;
+  private readonly spawnConfig: SpawnConfig;
+  private readonly observer: ResizeObserver;
+  private readonly onRequestFocus: (sessionId: string) => void;
 
-  const fit = new FitAddon();
-  term.loadAddon(fit);
-  term.open(container);
+  /** Backend spawn id (changes across reconnect). `null` before first spawn. */
+  private backendId: number | null = null;
+  private fontSize: number = FONT_DEFAULT;
+  private closed = false;
+  private reconnectBanner: HTMLElement | null = null;
 
-  // GPU rendering with a graceful DOM fallback (plan W0 AC2).
-  try {
-    const webgl = new WebglAddon();
-    webgl.onContextLoss(() => webgl.dispose());
-    term.loadAddon(webgl);
-  } catch (err) {
-    console.warn("WebGL renderer unavailable; falling back to DOM:", err);
+  constructor(
+    sessionId: string,
+    container: HTMLElement,
+    spawn: SpawnConfig,
+    callbacks: PaneCallbacks,
+  ) {
+    this.sessionId = sessionId;
+    this.container = container;
+    this.spawnConfig = spawn;
+    this.onRequestFocus = callbacks.onRequestFocus;
+
+    this.term = new Terminal({
+      fontFamily: "'D2Coding', 'Menlo', 'Consolas', 'DejaVu Sans Mono', monospace",
+      fontSize: this.fontSize,
+      cursorBlink: true,
+      allowProposedApi: true,
+      theme: { background: "#1e1e1e", foreground: "#e6e6e6" },
+    });
+
+    this.fit = new FitAddon();
+    this.term.loadAddon(this.fit);
+    this.term.open(container);
+
+    // GPU rendering with a graceful DOM fallback (plan W0 AC2).
+    try {
+      const webgl = new WebglAddon();
+      webgl.onContextLoss(() => webgl.dispose());
+      this.term.loadAddon(webgl);
+    } catch (err) {
+      console.warn("WebGL renderer unavailable; falling back to DOM:", err);
+    }
+
+    this.fit.fit();
+
+    // Output stream from Rust.
+    this.channel = new Channel<SessionEvent>();
+    this.channel.onmessage = (msg) => this.handleEvent(msg);
+
+    // Input: UTF-8 keystrokes.
+    this.term.onData((data) => {
+      this.writeBytes(new TextEncoder().encode(data));
+    });
+
+    // Binary input (mouse reports, some paste modes) is latin1/8-bit — do NOT
+    // re-encode as UTF-8 (plan finding m3).
+    this.term.onBinary((data) => {
+      const bytes = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i++) {
+        bytes[i] = data.charCodeAt(i) & 0xff;
+      }
+      this.writeBytes(bytes);
+    });
+
+    this.term.onResize(({ cols, rows }) => {
+      if (this.backendId !== null) {
+        void invoke("resize", { id: this.backendId, cols, rows });
+      }
+    });
+
+    // Focus the pane on any interaction with its surface.
+    const requestFocus = () => this.onRequestFocus(this.sessionId);
+    container.addEventListener("mousedown", requestFocus);
+    this.term.textarea?.addEventListener("focus", requestFocus);
+
+    // Keep the PTY size in lockstep with the container (drives window_change).
+    this.observer = new ResizeObserver(() => {
+      if (!this.closed && this.container.clientWidth > 0 && this.container.clientHeight > 0) {
+        this.fit.fit();
+      }
+    });
+    this.observer.observe(container);
   }
 
-  fit.fit();
+  /** Spawn the backend session and begin streaming. Call once after construction. */
+  async start(): Promise<void> {
+    await this.spawn();
+  }
 
-  // Output stream from Rust.
-  const channel = new Channel<SessionEvent>();
-  channel.onmessage = (msg) => {
+  private async spawn(): Promise<void> {
+    this.clearReconnectBanner();
+    this.closed = false;
+    const id = await invoke<number>("spawn", {
+      config: { cols: this.term.cols, rows: this.term.rows, ...this.spawnConfig },
+      onEvent: this.channel,
+    });
+    this.backendId = id;
+  }
+
+  private writeBytes(bytes: Uint8Array): void {
+    if (this.backendId === null) return;
+    void invoke("write", { id: this.backendId, data: Array.from(bytes) });
+  }
+
+  /** Public input sink for the router's dispatch (e.g. a ToDo paste). */
+  send(bytes: Uint8Array): void {
+    this.writeBytes(bytes);
+  }
+
+  private handleEvent(msg: SessionEvent): void {
     if (msg.kind === "output") {
-      term.write(base64ToBytes(msg.data));
+      this.term.write(base64ToBytes(msg.data));
     } else if (msg.kind === "closed") {
+      this.closed = true;
+      this.backendId = null;
       const suffix = msg.data.error ? `: ${msg.data.error}` : "";
-      term.write(`\r\n\x1b[90m[session closed${suffix}]\x1b[0m\r\n`);
+      this.term.write(`\r\n\x1b[90m[session closed${suffix}]\x1b[0m\r\n`);
+      this.showReconnectBanner();
     }
-  };
+  }
 
-  const id = await invoke<number>("spawn", {
-    config: { cols: term.cols, rows: term.rows, ...spawn },
-    onEvent: channel,
-  });
-
-  // Input: UTF-8 keystrokes.
-  term.onData((data) => {
-    void invoke("write", { id, data: Array.from(new TextEncoder().encode(data)) });
-  });
-
-  // Binary input (mouse reports, some paste modes) is latin1/8-bit — do NOT
-  // re-encode as UTF-8 (plan finding m3).
-  term.onBinary((data) => {
-    const bytes = new Uint8Array(data.length);
-    for (let i = 0; i < data.length; i++) {
-      bytes[i] = data.charCodeAt(i) & 0xff;
+  /** Re-attaches by re-spawning with the SAME ssh params + tmux_id (plan W4). */
+  private async reconnect(): Promise<void> {
+    try {
+      await this.spawn();
+      this.clearReconnectBanner();
+      this.term.focus();
+    } catch (err) {
+      const msg = String(err);
+      if (Pane.isPermanentReconnectError(msg)) {
+        // A permanent failure on re-attempt (the host key CHANGED — a possible
+        // MITM — or auth was rejected) must NOT loop a Reconnect button. The russh
+        // layer already hard-rejects the re-connect; surface a non-actionable
+        // security notice so the user investigates rather than retrying blindly (W4).
+        this.term.write(`\r\n\x1b[91m[cannot reconnect: ${msg}]\x1b[0m\r\n`);
+        this.showNotice(`Cannot reconnect: ${msg}`);
+      } else {
+        this.term.write(`\r\n\x1b[91m[reconnect failed: ${msg}]\x1b[0m\r\n`);
+        this.showReconnectBanner();
+      }
     }
-    void invoke("write", { id, data: Array.from(bytes) });
-  });
+  }
 
-  term.onResize(({ cols, rows }) => {
-    void invoke("resize", { id, cols, rows });
-  });
+  /** Heuristic: does a reconnect error indicate a PERMANENT/security failure
+   *  (host-key change, auth rejection) vs a transient transport drop? This only
+   *  drives the UX affordance — the russh crypto layer is the real gate (W4). */
+  private static isPermanentReconnectError(err: string): boolean {
+    const e = err.toLowerCase();
+    return (
+      e.includes("host key") ||
+      e.includes("host-key") ||
+      e.includes("hostkey") ||
+      e.includes("unknown key") ||
+      e.includes("unknownkey") ||
+      e.includes("mismatch") ||
+      e.includes("auth") ||
+      e.includes("denied") ||
+      e.includes("permission")
+    );
+  }
 
-  // Keep the PTY size in lockstep with the container (drives window_change).
-  const observer = new ResizeObserver(() => fit.fit());
-  observer.observe(container);
+  private showReconnectBanner(): void {
+    if (this.reconnectBanner) return;
+    const banner = document.createElement("div");
+    banner.className = "reconnect-banner";
+    const label = document.createElement("span");
+    label.textContent = "Session closed.";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Reconnect";
+    button.addEventListener("click", () => {
+      void this.reconnect();
+    });
+    banner.append(label, button);
+    this.container.appendChild(banner);
+    this.reconnectBanner = banner;
+  }
 
-  term.focus();
+  /** A non-actionable banner (message only, no Reconnect button) — used for a
+   *  permanent reconnect failure so the user isn't invited to retry blindly (W4). */
+  private showNotice(text: string): void {
+    this.clearReconnectBanner();
+    const banner = document.createElement("div");
+    banner.className = "reconnect-banner";
+    const label = document.createElement("span");
+    label.textContent = text;
+    banner.append(label);
+    this.container.appendChild(banner);
+    this.reconnectBanner = banner;
+  }
+
+  private clearReconnectBanner(): void {
+    if (this.reconnectBanner) {
+      this.reconnectBanner.remove();
+      this.reconnectBanner = null;
+    }
+  }
+
+  /** Re-fit to the current container size (call after the layout moves us). */
+  refit(): void {
+    if (!this.closed && this.container.clientWidth > 0 && this.container.clientHeight > 0) {
+      this.fit.fit();
+    }
+  }
+
+  focus(): void {
+    this.term.focus();
+  }
+
+  setFontSize(size: number): void {
+    const clamped = Math.min(Math.max(Math.round(size), FONT_MIN), FONT_MAX);
+    if (clamped === this.fontSize) return;
+    this.fontSize = clamped;
+    this.term.options.fontSize = clamped;
+    this.refit();
+  }
+
+  get currentFontSize(): number {
+    return this.fontSize;
+  }
+
+  /** Tear down xterm + observer + backend session (on pane close). */
+  dispose(): void {
+    this.observer.disconnect();
+    if (this.backendId !== null) {
+      void invoke("close", { id: this.backendId });
+      this.backendId = null;
+    }
+    this.clearReconnectBanner();
+    this.term.dispose();
+  }
 }

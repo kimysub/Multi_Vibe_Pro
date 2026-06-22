@@ -8,6 +8,7 @@
 //! event sink. For `exec`, it writes the command bytes back (so an `echo MARKER`
 //! launch command produces `MARKER` on the channel) and sends a clean exit.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use russh::keys::ssh_key::{self, LineEnding};
@@ -31,11 +32,14 @@ pub struct Authorized {
 }
 
 /// A running test server: its bound port, its host key (so tests can craft a
-/// matching/mismatching key for the TOFU cases), and a shutdown handle.
+/// matching/mismatching key for the TOFU cases), a shutdown handle, and a counter
+/// of accepted TCP connections (one `new_client` call per connection) so a test
+/// can assert the W3 connection pool collapses N panes onto ONE connection.
 pub struct RunningFixture {
     pub port: u16,
     pub host_key: PrivateKey,
     handle: RunningServerHandle,
+    connection_count: Arc<AtomicUsize>,
 }
 
 impl RunningFixture {
@@ -56,6 +60,13 @@ impl RunningFixture {
     pub async fn shutdown(self) {
         // `server::Handle::shutdown` is synchronous (signals the accept loop).
         self.handle.shutdown("test over".into());
+    }
+
+    /// Number of TCP connections the server has accepted (≙ the Swift
+    /// `liveConnectionCount`). Two panes sharing one pooled russh `Handle` show
+    /// `1` here (plan W3 AC2).
+    pub fn connection_count(&self) -> usize {
+        self.connection_count.load(Ordering::SeqCst)
     }
 }
 
@@ -84,9 +95,14 @@ pub async fn start_with_host_key(host_key: PrivateKey, authorized: Authorized) -
     // they must live for the task's lifetime. Move both INTO the task, run there,
     // and hand the shutdown handle back over a oneshot.
     let authorized = Arc::new(authorized);
+    let connection_count = Arc::new(AtomicUsize::new(0));
+    let server_count = connection_count.clone();
     let (handle_tx, handle_rx) = tokio::sync::oneshot::channel::<RunningServerHandle>();
     tokio::spawn(async move {
-        let mut server = FixtureServer { authorized };
+        let mut server = FixtureServer {
+            authorized,
+            connection_count: server_count,
+        };
         let running = server.run_on_socket(config, &listener);
         let _ = handle_tx.send(running.handle());
         let _ = running.await;
@@ -99,6 +115,7 @@ pub async fn start_with_host_key(host_key: PrivateKey, authorized: Authorized) -
         port,
         host_key,
         handle,
+        connection_count,
     }
 }
 
@@ -111,11 +128,14 @@ pub async fn start(authorized: Authorized) -> RunningFixture {
 #[derive(Clone)]
 struct FixtureServer {
     authorized: Arc<Authorized>,
+    connection_count: Arc<AtomicUsize>,
 }
 
 impl server::Server for FixtureServer {
     type Handler = FixtureHandler;
     fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> FixtureHandler {
+        // One `new_client` per accepted TCP connection — the pool-sharing counter.
+        self.connection_count.fetch_add(1, Ordering::SeqCst);
         FixtureHandler {
             authorized: self.authorized.clone(),
         }

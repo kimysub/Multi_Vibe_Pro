@@ -54,4 +54,68 @@ mod tests {
         assert_eq!(loaded.projects.len(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The SHARED IPC CONTRACT: a JSON catalog with the exact frontend field names
+    /// (and the `{"split":{...}}` / `{"leaf":"<uuid>"}` PaneLayout shapes) must
+    /// deserialize into our types and re-serialize to the same field names, so the
+    /// frontend's `load_catalog`/`save_catalog` round-trips losslessly.
+    #[test]
+    fn contract_json_round_trips_with_exact_field_names() {
+        let sid = "11111111-1111-1111-1111-111111111111";
+        let other = "22222222-2222-2222-2222-222222222222";
+        let pid = "33333333-3333-3333-3333-333333333333";
+        let json = format!(
+            r#"{{
+  "projects": [
+    {{
+      "id": "{pid}",
+      "name": "Demo",
+      "host": "example.com",
+      "port": 2222,
+      "username": "alice",
+      "root_directory": "~/work",
+      "sessions": [
+        {{ "id": "{sid}", "title": "shell", "tmux_id": "demo-abc123", "order": 0 }}
+      ],
+      "pane_layout": {{
+        "split": {{
+          "axis": "horizontal",
+          "fraction": 0.5,
+          "first": {{ "leaf": "{sid}" }},
+          "second": {{ "leaf": "{other}" }}
+        }}
+      }},
+      "focused_session_id": "{sid}"
+    }}
+  ]
+}}"#
+        );
+
+        let cat: Catalog = serde_json::from_str(&json).expect("contract JSON must deserialize");
+        assert_eq!(cat.projects.len(), 1);
+        let p = &cat.projects[0];
+        assert_eq!(p.name, "Demo");
+        assert_eq!(p.port, 2222);
+        assert_eq!(p.root_directory, "~/work");
+        assert_eq!(p.sessions[0].tmux_id, "demo-abc123");
+        assert_eq!(p.sessions[0].order, 0);
+        assert!(p.pane_layout.is_some());
+        assert_eq!(p.focused_session_id.map(|u| u.to_string()).as_deref(), Some(sid));
+
+        // Re-serialize and confirm the contract field names + enum shapes survive.
+        let out = serde_json::to_value(&cat).expect("serialize");
+        let proj = &out["projects"][0];
+        assert_eq!(proj["root_directory"], "~/work");
+        assert_eq!(proj["focused_session_id"], sid);
+        let split = &proj["pane_layout"]["split"];
+        assert_eq!(split["axis"], "horizontal");
+        assert_eq!(split["fraction"], 0.5);
+        assert_eq!(split["first"]["leaf"], sid);
+        assert_eq!(split["second"]["leaf"], other);
+        let sess = &proj["sessions"][0];
+        assert_eq!(sess["id"], sid);
+        assert_eq!(sess["title"], "shell");
+        assert_eq!(sess["tmux_id"], "demo-abc123");
+        assert_eq!(sess["order"], 0);
+    }
 }

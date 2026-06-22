@@ -25,6 +25,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": [
+      "resources/tmux/tmux-linux-x86_64",
+      "resources/tmux/tmux-linux-aarch64",
+      "resources/tmux/tmux-manifest.json"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
