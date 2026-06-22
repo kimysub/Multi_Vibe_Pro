@@ -1,18 +1,14 @@
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 import { PaneRouter } from "./router";
-import { PaneLayout } from "./layout/paneLayout";
-import {
-  Workstation,
-  bootstrapCatalog,
-  persistCatalog,
-} from "./workstation";
+import { PaneLayout, leaves } from "./layout/paneLayout";
+import { Workstation, bootstrapCatalog } from "./workstation";
 import type { SpawnConfig } from "./term/pane";
-import type { Catalog, Project } from "./ipc";
 import { mountToolbar } from "./ui/toolbar";
 import { Sidebar } from "./ui/sidebar";
-import { CatalogStore } from "./ui/catalogStore";
+import { CatalogStore, reconcileArrangementIntoProject } from "./ui/catalogStore";
 import { FilePanel, type FileContext } from "./filepanel/filePanel";
+import { StatusBar } from "./ui/statusBar";
 
 // Bootstrap the workstation UI shell (plan W9). The 3-region layout (LEFT
 // sidebar | CENTER toolbar+tiling | RIGHT file-panel placeholder) renders from
@@ -28,49 +24,71 @@ async function boot(): Promise<void> {
   const toolbarEl = document.getElementById("toolbar");
   const sidebarEl = document.getElementById("sidebar");
   const filePanelEl = document.getElementById("file-panel");
-  if (!center || !toolbarEl || !sidebarEl || !filePanelEl) return;
+  const statusBarEl = document.getElementById("status-bar");
+  if (!center || !toolbarEl || !sidebarEl || !filePanelEl || !statusBarEl) return;
+
+  const statusBar = new StatusBar(statusBarEl);
 
   const { layout, focusedId, fontSize, catalog, project } = await bootstrapCatalog();
 
-  // Mutable handles so the persist closure always sees the latest catalog/project.
-  let currentCatalog: Catalog = catalog;
-  let currentProject: Project = project;
+  // ONE CatalogStore is the SINGLE SOURCE OF TRUTH for the catalog. Both the
+  // workstation's persist path (below) and the Sidebar mutate THIS instance, so
+  // project edits + pane-layout saves never diverge into last-writer-wins drops
+  // (the old dual currentCatalog/currentProject mirror + a separate sidebar copy
+  // is gone).
+  const store = new CatalogStore(catalog, project.id);
 
   const router = new PaneRouter();
 
   // New panes (from a split / toolbar "New pane") default to the local shell;
-  // the sidebar opens explicit ssh/local sessions via openSession().
+  // the sidebar opens a project's session via switchToProject(), and a split
+  // inherits the focused pane's spawn config (F2).
   const makeSpawnConfig = (): SpawnConfig => ({ kind: "local" });
 
+  // The status bar's connection segment mirrors the sidebar's own local/ssh
+  // rule (a project is local when kind === "local" or it has no host) so a local
+  // project never mislabels itself "SSH".
+  const displayKind = (p: { kind?: string | null; host?: string | null }): string =>
+    p.kind === "local" || !p.host ? "local" : "ssh";
+
+  // Persist a SPECIFIC project's arrangement (F1: the workstation is now
+  // project-aware). The reconcile lives in the pure `reconcileArrangementIntoProject`
+  // helper so the catalog single-source path and tests share it. The StatusBar
+  // pane-count update (added by the status-bar work) is preserved here, adapted
+  // to the per-call `layout`. (fontSize was never persisted to the catalog and
+  // stays that way.)
   const persist = (
+    projectId: string,
     nextLayout: PaneLayout,
     nextFocusedId: string | null,
+    _fontSize: number,
   ): void => {
-    void persistCatalog(currentCatalog, currentProject, nextLayout, nextFocusedId).then(() => {
-      // Keep the local mirror in sync so subsequent saves build on the latest.
-      currentProject = {
-        ...currentProject,
-        focused_session_id: nextFocusedId,
-      };
-      currentCatalog = {
-        projects: currentCatalog.projects.map((p) =>
-          p.id === currentProject.id ? currentProject : p,
-        ),
-      };
-    });
+    store.mutateProject(projectId, (p) =>
+      reconcileArrangementIntoProject(p, nextLayout, nextFocusedId),
+    );
+    statusBar.update({ paneCount: leaves(nextLayout).length });
   };
 
   const workstation = new Workstation(
-    { root: center, router, makeSpawnConfig, persist },
+    {
+      root: center,
+      router,
+      makeSpawnConfig,
+      persist,
+      // Reflect the active project (name + kind) in the status bar on every
+      // project switch (F1 makes the workstation project-aware).
+      onActiveProjectChange: (p) =>
+        statusBar.update({ projectName: p.name, connectionKind: displayKind(p) }),
+    },
     layout,
   );
 
   // The visible toolbar routes through the SAME commands the chords use.
   mountToolbar(toolbarEl, workstation);
 
-  // The left sidebar drives projects + ToDos and asks the workstation to open
-  // panes. It shares the bootstrapped catalog (selecting the restored project).
-  const store = new CatalogStore(currentCatalog, currentProject.id);
+  // The left sidebar drives projects + ToDos and asks the workstation to switch
+  // projects. It SHARES the single CatalogStore above (selecting the restored
+  // project).
   new Sidebar(sidebarEl, store, workstation);
 
   // The RIGHT file/git panel (W9-4) tracks the focused pane. resolveContext maps
@@ -84,10 +102,10 @@ async function boot(): Promise<void> {
     const spawn = pane?.config;
     if (!spawn || spawn.kind !== "ssh") return null;
     const ssh = spawn.ssh;
-    const project = store.projects.find(
+    const match = store.projects.find(
       (p) => p.host === ssh.host && p.username === ssh.username,
     );
-    const cwd = (project ?? currentProject).root_directory ?? "";
+    const cwd = (match ?? store.selectedProject ?? project).root_directory ?? "";
     return { ssh, cwd };
   };
   const filePanel = new FilePanel(filePanelEl, { router, resolveContext });
@@ -112,7 +130,24 @@ async function boot(): Promise<void> {
   syncToggle();
   toolbarEl.append(toggle);
 
-  // Mount adopts a pane per leaf, renders the tiling, and focuses the restored
-  // pane (or the sole pane on a fresh launch).
-  workstation.mount(focusedId, fontSize);
+  // Mount adopts a pane per leaf, renders the tiling, focuses the restored pane
+  // (or the sole pane on a fresh launch), and seeds the launch project's active
+  // arrangement (F1) so the first project switch correctly persists project[0].
+  workstation.mount(project.id, focusedId, fontSize);
+
+  // Populate status bar with the launch project's initial state (mount() does
+  // not fire onActiveProjectChange — the caller seeds it here).
+  statusBar.update({
+    projectName: project.name,
+    connectionKind: displayKind(project),
+    paneCount: leaves(workstation.currentLayout).length,
+  });
+
+  // Update connection kind whenever the focused pane changes (the kind comes
+  // from the pane's spawn config, which we read via workstation.paneFor).
+  router.onFocusChange((id) => {
+    const pane = workstation.paneFor(id);
+    const kind = pane?.config.kind ?? null;
+    statusBar.update({ connectionKind: kind });
+  });
 }

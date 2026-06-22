@@ -23,7 +23,7 @@ body {
   inset: 0;
   display: grid;
   grid-template-columns: var(--sidebar-width, 280px) minmax(0, 1fr) auto;
-  grid-template-rows: 100%;
+  grid-template-rows: minmax(0, 1fr) auto;
   background-color: #141414;
 }
 
@@ -420,6 +420,29 @@ body {
 
 .pane.focused {
   border-color: #3b82f6;
+}
+
+/* ── Bottom status bar (plan W9-sb) ─────────────────────────────────────── */
+#status-bar {
+  grid-column: 1 / -1;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 10px;
+  background-color: #181818;
+  border-top: 1px solid #2b2b2b;
+  color: #8a8a8a;
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.status-segment {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Per-pane close control (✕) — a small top-right overlay on the leaf container

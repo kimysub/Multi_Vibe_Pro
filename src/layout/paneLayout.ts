@@ -18,6 +18,8 @@
 // variant => `{"split": { ... }}`. The TS encode/decode below reproduces this
 // byte-for-byte so layouts survive the JSON catalog round-trip.
 
+import type { Project } from "../ipc";
+
 export type Axis = "horizontal" | "vertical";
 
 /** Divider travel limits — a pane never shrinks below 15% of its split. */
@@ -269,6 +271,52 @@ export function reconciled(layout: PaneLayout, ids: string[]): PaneLayout | null
   }
 
   return tree;
+}
+
+/**
+ * Resolve the pane arrangement to restore for a project (plan F1). PURE — no DOM,
+ * no I/O — so it is unit-testable and shared by the workstation's project switch.
+ *
+ *   - No / malformed `pane_layout`  -> a fresh single leaf (a brand-new or
+ *     never-opened project opens exactly one pane). `focusedId` is that leaf.
+ *   - A valid saved layout          -> decoded and reconciled against the
+ *     project's ACTUAL session ids (stale leaves pruned, missing sessions
+ *     appended), so the restored tree matches the persisted sessions. The
+ *     restored `focusedId` is the saved `focused_session_id` when it still
+ *     names a live leaf, else the first leaf.
+ */
+export function arrangementForProject(
+  project: Pick<Project, "pane_layout" | "focused_session_id" | "sessions">,
+  newId: () => string,
+): { layout: PaneLayout; focusedId: string } {
+  let layout: PaneLayout | null = null;
+  if (project.pane_layout) {
+    try {
+      layout = fromJSON(project.pane_layout);
+    } catch {
+      layout = null;
+    }
+  }
+  if (layout) {
+    const ids = project.sessions.map((s) => s.id);
+    // Reconcile the saved tree against the project's real session ids so a stale
+    // leaf (session gone) is pruned and a session missing from the tree is added.
+    // Invariant: `reconcileArrangementIntoProject` rebuilds sessions[] FROM the
+    // layout's leaves on every persist, so in normal flow sessions and leaves are
+    // already in sync and this reconcile only drops genuinely-orphaned leaves.
+    // Empty ids would collapse to null, so only reconcile when there ARE sessions.
+    layout = ids.length > 0 ? (reconciled(layout, ids) ?? layout) : layout;
+  }
+  if (!layout) {
+    const id = newId();
+    return { layout: leaf(id), focusedId: id };
+  }
+  const ls = leaves(layout);
+  const focusedId =
+    project.focused_session_id && ls.includes(project.focused_session_id)
+      ? project.focused_session_id
+      : ls[0];
+  return { layout, focusedId };
 }
 
 // MARK: - Geometry (flat tiles for identity-stable rendering)

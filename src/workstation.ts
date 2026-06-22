@@ -27,13 +27,13 @@ import {
   neighbor,
   leafAfter,
   leafBefore,
-  toJSON,
   fromJSON,
+  arrangementForProject,
 } from "./layout/paneLayout";
 import { Pane, SpawnConfig, FONT_MIN, FONT_MAX, FONT_DEFAULT } from "./term/pane";
 import { PaneRouter } from "./router";
 import { installShortcuts, ChordAction } from "./shortcuts";
-import { loadCatalog, saveCatalog, Catalog, Project, SessionRecord } from "./ipc";
+import { loadCatalog, Catalog, Project } from "./ipc";
 
 /** Gap (points) between tiled panes; also the divider hit/visual band width. */
 const SPACING = 6;
@@ -48,8 +48,38 @@ interface WorkstationDeps {
   router: PaneRouter;
   /** How a NEW pane (split) is spawned. Defaults to the local shell. */
   makeSpawnConfig: () => SpawnConfig;
-  /** Persist the current arrangement. Debounced by the caller if desired. */
-  persist: (layout: PaneLayout, focusedId: string | null, fontSize: number) => void;
+  /**
+   * Persist the arrangement of a SPECIFIC project (F1: the workstation is
+   * project-aware, so persistence is keyed by project id, not a fixed project).
+   * Debounced by the caller if desired.
+   */
+  persist: (
+    projectId: string,
+    layout: PaneLayout,
+    focusedId: string | null,
+    fontSize: number,
+  ) => void;
+  /**
+   * Notify when the visible project changes (F1) so app chrome — e.g. the bottom
+   * status bar — can reflect the active project's name/kind. Called on every
+   * `switchToProject` (the launch project's initial state is populated by the
+   * caller after `mount`).
+   */
+  onActiveProjectChange?: (project: Project) => void;
+}
+
+/**
+ * A project's live pane arrangement (F1, Approach B). Each project keeps its own
+ * layout/focus/zoom + the set of leaf ids whose DOM tiles belong to it. Panes
+ * (and their leaf divs) form a GLOBAL pool across projects; only the active
+ * project's tiles are visible (others are `display:none`, never disposed — so
+ * local PTYs and SSH/tmux survive an A→B→A switch, the view-identity rule).
+ */
+interface ProjectArrangement {
+  layout: PaneLayout;
+  focusedId: string | null;
+  zoomedId: string | null;
+  leafIds: Set<string>;
 }
 
 /** Public chord-equivalent commands the toolbar buttons route through (so the
@@ -67,6 +97,7 @@ export class Workstation {
   private readonly router: PaneRouter;
   private readonly makeSpawnConfig: () => SpawnConfig;
   private readonly persist: WorkstationDeps["persist"];
+  private readonly onActiveProjectChange: WorkstationDeps["onActiveProjectChange"];
 
   private layout: PaneLayout;
   private readonly panes = new Map<string, Pane>();
@@ -79,11 +110,17 @@ export class Workstation {
   private lastTiles: Tile[] = [];
   private disposeShortcuts: (() => void) | null = null;
 
+  /** The project whose arrangement is currently visible (F1). */
+  private activeProjectId: string | null = null;
+  /** Per-project arrangements (layout/focus/zoom + owned leaf ids). */
+  private readonly arrangements = new Map<string, ProjectArrangement>();
+
   constructor(deps: WorkstationDeps, initialLayout: PaneLayout) {
     this.root = deps.root;
     this.router = deps.router;
     this.makeSpawnConfig = deps.makeSpawnConfig;
     this.persist = deps.persist;
+    this.onActiveProjectChange = deps.onActiveProjectChange;
     this.layout = initialLayout;
     this.root.classList.add("workstation");
 
@@ -324,7 +361,13 @@ export class Workstation {
     const axis = splitAxis(forced, focusedTile?.rect);
     const newId = newSessionId();
     this.layout = splitting(this.layout, focused, axis, newId);
-    this.adoptPane(newId, spawn ?? this.makeSpawnConfig());
+    // F2: a split INHERITS the focused source pane's spawn config (so an SSH
+    // project's split stays SSH in the same cwd, and a local project's split
+    // keeps its chosen shell) — falling back to the bare local default only when
+    // there is no source pane. The old `?? makeSpawnConfig()` always opened the
+    // host default shell (PowerShell on Windows), ignoring the project.
+    const inherited = spawn ?? this.panes.get(focused)?.config ?? this.makeSpawnConfig();
+    this.adoptPane(newId, inherited);
     // A new split exits zoom (the geometry changed meaningfully).
     this.zoomedId = null;
     this.relayout();
@@ -416,48 +459,6 @@ export class Workstation {
     this.toggleZoom(this.router.focusedSessionId);
   }
 
-  /**
-   * Open a session in the workstation with an explicit spawn config (used by
-   * the sidebar's "Local shell" / SSH connect). Splits the focused pane when
-   * one exists, otherwise seeds the first leaf. Returns the new session id.
-   */
-  openSession(spawn: SpawnConfig): string {
-    const focused = this.router.focusedSessionId;
-    if (focused === null) {
-      return this.seedFirstPane(spawn);
-    }
-    // `focused` is non-null here, so `split` always returns the new id.
-    return this.split(focused, undefined, spawn) ?? this.seedFirstPane(spawn);
-  }
-
-  /**
-   * Focus an already-live session by id, or open it (with `spawn`) if it is not
-   * yet adopted (e.g. selecting a persisted session whose pane is not mounted).
-   */
-  focusOrOpenSession(sessionId: string, spawn: SpawnConfig): void {
-    if (this.panes.has(sessionId)) {
-      if (this.zoomedId !== null && this.zoomedId !== sessionId) {
-        this.zoomedId = null;
-        this.relayout();
-      }
-      this.router.focus(sessionId);
-      this.panes.get(sessionId)?.focus();
-      return;
-    }
-    const focused = this.router.focusedSessionId;
-    if (focused === null) {
-      this.seedFirstPane(spawn, sessionId);
-      return;
-    }
-    this.layout = splitting(this.layout, focused, "horizontal", sessionId);
-    this.adoptPane(sessionId, spawn);
-    this.zoomedId = null;
-    this.relayout();
-    this.router.focus(sessionId);
-    this.panes.get(sessionId)?.focus();
-    this.persistNow();
-  }
-
   /** Seed the very first leaf into an empty workstation (no focused pane yet). */
   private seedFirstPane(spawn: SpawnConfig, id: string = newSessionId()): string {
     this.layout = leaf(id);
@@ -486,7 +487,13 @@ export class Workstation {
   // MARK: - Persistence
 
   private persistNow(): void {
-    this.persist(this.layout, this.router.focusedSessionId, this.fontSize);
+    if (this.activeProjectId === null) return;
+    this.persist(
+      this.activeProjectId,
+      this.layout,
+      this.router.focusedSessionId,
+      this.fontSize,
+    );
   }
 
   /**
@@ -494,8 +501,12 @@ export class Workstation {
    * font size, render the tiling, then focus the restored pane (or the first
    * leaf as a fallback). Handles both a fresh single-leaf launch and a restored
    * multi-leaf arrangement. Call exactly once after construction.
+   *
+   * `projectId` (F1) is the launch project whose layout we just mounted: we
+   * register it as the active project and seed its arrangement, so the FIRST
+   * `switchToProject` correctly snapshots + persists project[0] before swapping.
    */
-  mount(focusedId: string | null, fontSize: number): void {
+  mount(projectId: string, focusedId: string | null, fontSize: number): void {
     this.fontSize = Math.min(Math.max(Math.round(fontSize), FONT_MIN), FONT_MAX);
     this.ensurePanesForLayout();
     for (const pane of this.panes.values()) pane.setFontSize(this.fontSize);
@@ -507,6 +518,98 @@ export class Workstation {
       this.router.focus(restore);
       this.panes.get(restore)?.focus();
     }
+
+    // F1: seed the launch project's arrangement so it is a first-class member of
+    // the per-project map (its leaf divs are the initial visible set).
+    this.activeProjectId = projectId;
+    this.arrangements.set(projectId, {
+      layout: this.layout,
+      focusedId: this.router.focusedSessionId,
+      zoomedId: this.zoomedId,
+      leafIds: new Set(leaves(this.layout)),
+    });
+  }
+
+  /**
+   * Make `project` the visible project (F1, Approach B). Keeps every project's
+   * panes mounted and only swaps which set of leaf tiles is shown — it NEVER
+   * disposes a pane on switch, so live local PTYs and SSH/tmux sessions survive
+   * an A→B→A round-trip (the view-identity rule). `spawnFor` builds the spawn
+   * config for any NEW pane this project needs (the project's connection).
+   */
+  switchToProject(project: Project, spawnFor: () => SpawnConfig): void {
+    // (1) Re-selecting the active project just refocuses it — NO new pane. This
+    // is the core fix for "clicking a project always spawns a NEW session".
+    if (project.id === this.activeProjectId) {
+      const arr = this.arrangements.get(project.id);
+      const focus = arr?.focusedId ?? leaves(this.layout)[0] ?? null;
+      if (focus) {
+        this.router.focus(focus);
+        this.panes.get(focus)?.focus();
+      }
+      this.onActiveProjectChange?.(project);
+      return;
+    }
+
+    // (2) Snapshot the outgoing project's live state, then persist it.
+    if (this.activeProjectId !== null) {
+      const outgoing = this.arrangements.get(this.activeProjectId);
+      if (outgoing) {
+        outgoing.layout = this.layout;
+        outgoing.focusedId = this.router.focusedSessionId;
+        outgoing.zoomedId = this.zoomedId;
+      }
+      this.persistNow();
+
+      // (3) Hide the outgoing project's tiles (display:none — NEVER dispose).
+      if (outgoing) {
+        for (const id of outgoing.leafIds) {
+          const el = this.leafEls.get(id);
+          if (el) el.style.display = "none";
+        }
+      }
+      this.zoomedId = null;
+    }
+
+    // (4) Resolve the target arrangement; create + store one on first visit.
+    let arr = this.arrangements.get(project.id);
+    if (!arr) {
+      const { layout, focusedId } = arrangementForProject(project, newSessionId);
+      arr = {
+        layout,
+        focusedId,
+        zoomedId: null,
+        leafIds: new Set(leaves(layout)),
+      };
+      this.arrangements.set(project.id, arr);
+    }
+
+    // (5) Adopt panes for any of the target's leaves not already in the pool
+    // (adoptPane early-returns on a live id — reused panes are NOT respawned, so
+    // no reconnect). Refresh the arrangement's owned-leaf set.
+    this.layout = arr.layout;
+    this.activeProjectId = project.id;
+    for (const id of leaves(this.layout)) {
+      if (!this.panes.has(id)) this.adoptPane(id, spawnFor());
+    }
+    arr.leafIds = new Set(leaves(this.layout));
+
+    // (6) Restore zoom + lay out (relayout iterates only this.layout's tiles, so
+    // hidden background leaves from other projects stay hidden).
+    this.zoomedId = arr.zoomedId;
+    this.relayout();
+
+    // (7) Focus the project's focused (or first) pane.
+    const focus = arr.focusedId ?? leaves(this.layout)[0] ?? null;
+    if (focus) {
+      this.router.focus(focus);
+      this.panes.get(focus)?.focus();
+    }
+
+    // (8) Persist the incoming project so a freshly-created arrangement/sessions
+    // are durable immediately, and notify chrome of the new active project.
+    this.persistNow();
+    this.onActiveProjectChange?.(project);
   }
 
   /** Look up the live pane for a session id (read-only; used by the file panel
@@ -594,49 +697,4 @@ export async function bootstrapCatalog(): Promise<BootstrapResult> {
     catalog: { projects: catalog.projects.length > 0 ? catalog.projects : [freshProject] },
     project: freshProject,
   };
-}
-
-/**
- * Persist the current layout + focused pane back into the catalog's first
- * project and save. Best-effort: a missing backend just logs. The session
- * records are reconciled to the layout's current leaves so they round-trip.
- */
-export async function persistCatalog(
-  catalog: Catalog,
-  project: Project,
-  layout: PaneLayout,
-  focusedId: string | null,
-): Promise<void> {
-  const ids = leaves(layout);
-  const byId = new Map(project.sessions.map((s) => [s.id, s]));
-  const sessions: SessionRecord[] = ids.map((id, index) => {
-    const existing = byId.get(id);
-    return (
-      existing ?? {
-        id,
-        title: "Session",
-        tmux_id: id,
-        order: index,
-      }
-    );
-  });
-
-  const updatedProject: Project = {
-    ...project,
-    sessions,
-    pane_layout: toJSON(layout),
-    focused_session_id: focusedId,
-  };
-  const updatedCatalog: Catalog = {
-    projects: catalog.projects.map((p) => (p.id === project.id ? updatedProject : p)),
-  };
-  if (!updatedCatalog.projects.some((p) => p.id === project.id)) {
-    updatedCatalog.projects.push(updatedProject);
-  }
-
-  try {
-    await saveCatalog(updatedCatalog);
-  } catch (err) {
-    console.warn("save_catalog failed (backend not present?):", err);
-  }
 }

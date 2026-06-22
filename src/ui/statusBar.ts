@@ -1,0 +1,56 @@
+/** Status bar shown at the bottom of #shell (plan W9-sb). */
+
+export interface StatusBarState {
+  projectName?: string | null;
+  connectionKind?: string | null;
+  paneCount?: number;
+}
+
+export class StatusBar {
+  private readonly root: HTMLElement;
+  private readonly projectSeg: HTMLElement;
+  private readonly kindSeg: HTMLElement;
+  private readonly panesSeg: HTMLElement;
+
+  constructor(el: HTMLElement) {
+    this.root = el;
+
+    this.projectSeg = document.createElement("span");
+    this.projectSeg.className = "status-segment";
+
+    this.kindSeg = document.createElement("span");
+    this.kindSeg.className = "status-segment";
+
+    this.panesSeg = document.createElement("span");
+    this.panesSeg.className = "status-segment";
+
+    this.root.append(this.projectSeg, this.kindSeg, this.panesSeg);
+  }
+
+  update(state: StatusBarState): void {
+    const { projectName, connectionKind, paneCount } = state;
+
+    if (projectName !== undefined) {
+      // Use textContent (not innerHTML) — project names are user-controlled.
+      this.projectSeg.textContent = projectName ?? "";
+      this.projectSeg.hidden = !projectName;
+    }
+
+    if (connectionKind !== undefined) {
+      const label =
+        connectionKind === "ssh"
+          ? "SSH"
+          : connectionKind === "local"
+            ? "Local"
+            : connectionKind ?? "";
+      this.kindSeg.textContent = label;
+      this.kindSeg.hidden = !label;
+    }
+
+    if (paneCount !== undefined) {
+      this.panesSeg.textContent =
+        paneCount === 1 ? "1 pane" : `${paneCount} panes`;
+      this.panesSeg.hidden = paneCount === 0;
+    }
+  }
+}

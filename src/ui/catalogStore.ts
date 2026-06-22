@@ -18,6 +18,7 @@ export {
   setWorkingDir,
   renameProject,
   duplicateProject,
+  reconcileArrangementIntoProject,
   addTodo,
   toggleTodo,
   deleteTodo,

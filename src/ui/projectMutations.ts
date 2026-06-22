@@ -1,9 +1,15 @@
-// Pure project + ToDo transforms for the sidebar (plan W9-1). NO I/O and NO
-// value imports — only `import type` from ipc — so this loads under the native
-// `node --test` runner (which strips types but resolves real imports) without
-// pulling in the Tauri runtime. CatalogStore wraps these with persistence.
+// Pure project + ToDo transforms for the sidebar (plan W9-1). NO I/O — the only
+// value import is from the pure `layout/paneLayout` mirror (itself Tauri-free) —
+// so this loads under the native `node --test` runner (which strips types but
+// resolves real imports) without pulling in the Tauri runtime. CatalogStore
+// wraps these with persistence.
 
-import type { Catalog, Project, ToDoItem } from "../ipc";
+import type { Catalog, Project, ToDoItem, SessionRecord } from "../ipc";
+// Explicit `.ts` extension (allowed by tsconfig's `allowImportingTsExtensions`):
+// this is the ONE src value import the `node --test` runner loads at runtime
+// (via catalogStore/arrangement tests), and Node's ESM resolver needs the
+// extension — matching the test files' own `.ts` imports.
+import { type PaneLayout, leaves, toJSON } from "../layout/paneLayout.ts";
 
 /** Parameters for creating a new SSH project from the connection form. */
 export interface NewConnectionInput {
@@ -132,6 +138,41 @@ export function duplicateProject(project: Project): Project {
     pane_layout: null,
     focused_session_id: null,
     todos: [],
+  };
+}
+
+/**
+ * Reconcile a pane arrangement (layout + focused id) INTO a project (plan F1).
+ * PURE — returns a new project. Rebuilds `sessions[]` from the layout's current
+ * leaves, PRESERVING any existing SessionRecord by id and synthesizing a default
+ * record (`{id, title:"Session", tmux_id:id, order:index}`) for a new leaf, then
+ * sets `pane_layout` (serialized) and `focused_session_id`. This is the single
+ * source-of-truth path the workstation persist closure (and tests) reuse — the
+ * one place that reconciles a layout into a project for persistence.
+ */
+export function reconcileArrangementIntoProject(
+  project: Project,
+  layout: PaneLayout,
+  focusedId: string | null,
+): Project {
+  const ids = leaves(layout);
+  const byId = new Map(project.sessions.map((s) => [s.id, s]));
+  const sessions: SessionRecord[] = ids.map((id, index) => {
+    const existing = byId.get(id);
+    return (
+      existing ?? {
+        id,
+        title: "Session",
+        tmux_id: id,
+        order: index,
+      }
+    );
+  });
+  return {
+    ...project,
+    sessions,
+    pane_layout: toJSON(layout),
+    focused_session_id: focusedId,
   };
 }
 

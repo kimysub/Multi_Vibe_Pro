@@ -2,6 +2,38 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-22 — Fix: project = saved sessions (restore on click) · split inherits project config · fullscreen clip + status bar
+- **F1 — clicking a project RESTORES its saved sessions/layout, not a new session every time**
+  (`src/workstation.ts`, `src/layout/paneLayout.ts`, `src/ui/{sidebar,projectMutations,catalogStore}.ts`,
+  `src/main.ts`): the Workstation was single-layout — `openProject` only checked `focused_session_id`
+  then fell back to `openSession()`, which APPENDED a brand-new pane every click. Made the Workstation
+  **project-aware (Approach B — keep each project's panes mounted, swap which set is visible)**: new
+  `switchToProject(project, spawnFor)` snapshots+persists the outgoing project, hides its tiles
+  (`display:none`, **never disposed** → live local PTYs + SSH/tmux survive A→B→A, the view-identity
+  rule), then mounts the target's saved `pane_layout` (or one fresh leaf if none) reusing already-mounted
+  panes (no reconnect). Re-clicking the active project just refocuses (no duplicate pane). Restored/new
+  panes spawn with the **project's** connection config (ssh kind+cwd(+auth) / local shell+cwd). Pure,
+  unit-tested `arrangementForProject(project,newId)` decides the layout to mount. **Also collapsed the
+  dual-catalog hazard**: `main.ts` no longer keeps a `currentCatalog`/`currentProject` mirror beside the
+  sidebar's `CatalogStore` (they diverged → last-writer-wins dropped edits); ONE `CatalogStore` is now
+  the single source of truth, and persistence routes through the pure `reconcileArrangementIntoProject`.
+- **F2 — split inherits the focused pane's spawn config** (`src/workstation.ts` `split`): was
+  `spawn ?? makeSpawnConfig()` (bare `{kind:'local'}` → Rust `default_shell()` → **always PowerShell** on
+  Windows); now `spawn ?? this.panes.get(focused)?.config ?? makeSpawnConfig()` so an SSH split stays SSH
+  in the same cwd and a local split keeps its chosen shell. Uses the existing `Pane.config`; no IPC/Rust change.
+- **F3 — fullscreen bottom clipping fixed + bottom status bar** (`index.html`, `src/styles.css`,
+  `src/ui/statusBar.ts` new, `src/main.ts`): `#shell` went from `grid-template-rows:100%` (single row,
+  no footer → clipped) to `minmax(0,1fr) auto`; a full-width 24px status bar (toolbar styling) spans all
+  columns showing **project · connection kind · pane count**, updated on project switch
+  (`onActiveProjectChange`), focus change, and split/close. `textContent`-only (no XSS via user project
+  names); `displayKind` mirrors the sidebar's local/ssh rule (a local project no longer mislabels "SSH").
+- **Architect THOROUGH review: APPROVED** (no P0/P1; view-identity + zero-size-on-hide defended; dual-catalog
+  fix deemed necessary for durability, not scope creep). **Deslop**: deleted now-dead `persistCatalog`
+  (44 lines) + its orphaned imports; added the reconcile invariant comment.
+- **Gates**: `npm run build` green · `npm run test:unit` 54/0 (+6 arrangement tests) · `src-tauri` untouched
+  (cargo 103/103) · Playwright screenshot confirms the status bar pinned at the bottom, no clip, correct kind.
+  Live session-restore / split-shell / fullscreen are the on-device gates (Windows).
+
 ## 2026-06-22 — UX: per-pane close X (no confirm) + project working-dir / rename / duplicate
 - **Per-pane ✕ (no-confirm close)** (`src/workstation.ts`): the close path was refactored to one
   funnel `closePaneById(id, {confirm})`; the toolbar/chord "Close pane" passes `confirm:true`

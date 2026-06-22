@@ -5,8 +5,9 @@
 // directly) and the selected project's TODOS. The old per-project SESSIONS list
 // and the bottom-anchored "New connection" form are gone.
 //
-// The sidebar owns no tiling logic: it asks the Workstation to open/focus panes
-// via its public openSession/focusOrOpenSession API and drives the CatalogStore
+// The sidebar owns no tiling logic: it asks the Workstation to switch projects
+// via its public switchToProject API (which restores each project's saved pane
+// arrangement, keeping all projects' panes mounted) and drives the CatalogStore
 // for projects + ToDos. Connection secrets (the SSH password / PEM) are used only
 // to spawn; only host/port/username/root + the local shell kind persist.
 
@@ -26,12 +27,15 @@ import {
   projectTodos,
 } from "./catalogStore";
 
-/** What the sidebar needs from the Workstation to open/focus panes. */
+/** What the sidebar needs from the Workstation to switch projects (F1). */
 export interface SidebarWorkstation {
-  /** Open a session with an explicit spawn config; returns the new session id. */
-  openSession(spawn: SpawnConfig): string;
-  /** Focus a live session, or open it (with `spawn`) if not yet mounted. */
-  focusOrOpenSession(sessionId: string, spawn: SpawnConfig): void;
+  /**
+   * Make `project` the visible project: restore its saved pane arrangement (or
+   * open one fresh pane for a never-opened project), keeping every project's
+   * panes mounted (no reconnect). `spawnFor` builds the spawn config for any new
+   * pane the project needs.
+   */
+  switchToProject(project: Project, spawnFor: () => SpawnConfig): void;
 }
 
 /** The connection types the creation flow offers. */
@@ -201,7 +205,9 @@ export class Sidebar {
       });
       this.store.createProject(project);
       this.create = { phase: "closed" };
-      this.workstation.openSession(this.spawnFor(project));
+      // A brand-new project has no pane_layout, so switchToProject opens exactly
+      // one fresh pane for it (F1).
+      this.workstation.switchToProject(project, () => this.spawnFor(project));
       this.render();
     });
 
@@ -305,7 +311,9 @@ export class Sidebar {
       this.authByProject.set(project.id, auth);
       this.store.createProject(project);
       this.create = { phase: "closed" };
-      this.workstation.openSession(this.spawnFor(project));
+      // A brand-new project has no pane_layout, so switchToProject opens exactly
+      // one fresh pane for it (F1).
+      this.workstation.switchToProject(project, () => this.spawnFor(project));
       this.render();
     });
 
@@ -418,15 +426,11 @@ export class Sidebar {
     }
   }
 
-  /** Open (or focus) the project's session — a project maps to one connection. */
+  /** Open the project — restore its saved pane arrangement (F1). Re-selecting the
+   *  already-active project just refocuses it (no new session); a never-opened
+   *  project gets exactly one fresh pane. All handled by `switchToProject`. */
   private openProject(project: Project): void {
-    const focused = project.focused_session_id;
-    const spawn = this.spawnFor(project);
-    if (focused) {
-      this.workstation.focusOrOpenSession(focused, spawn);
-    } else {
-      this.workstation.openSession(spawn);
-    }
+    this.workstation.switchToProject(project, () => this.spawnFor(project));
   }
 
   private renderSelectedDetail(): HTMLElement {
