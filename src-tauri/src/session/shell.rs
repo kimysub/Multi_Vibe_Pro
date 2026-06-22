@@ -19,6 +19,21 @@ pub enum ShellKind {
     Wsl,
 }
 
+/// Maps a frontend-supplied local shell tag to a [`ShellKind`]. The tags mirror
+/// the catalog `Project::shell` field / spawn `shell` option:
+/// `"powershell"`/`"pwsh"` → the two PowerShell flavours, `"wsl"` → WSL,
+/// `"cmd"` → cmd. An unknown/absent tag yields `None`, meaning "use the host
+/// default" (`default_shell`). Case-insensitive so the frontend needn't normalise.
+pub fn parse_shell_kind(tag: Option<&str>) -> Option<ShellKind> {
+    match tag?.trim().to_ascii_lowercase().as_str() {
+        "pwsh" => Some(ShellKind::Pwsh),
+        "powershell" => Some(ShellKind::PowerShell),
+        "cmd" => Some(ShellKind::Cmd),
+        "wsl" => Some(ShellKind::Wsl),
+        _ => None,
+    }
+}
+
 /// A resolved shell: the program to launch plus any leading args.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellChoice {
@@ -176,6 +191,40 @@ mod tests {
         assert_eq!(
             resolve_windows_shell(None, only_bare_powershell, None).program,
             "powershell.exe"
+        );
+    }
+
+    #[test]
+    fn parse_shell_kind_maps_known_tags_case_insensitively() {
+        assert_eq!(parse_shell_kind(Some("pwsh")), Some(ShellKind::Pwsh));
+        assert_eq!(parse_shell_kind(Some("PowerShell")), Some(ShellKind::PowerShell));
+        assert_eq!(parse_shell_kind(Some("  WSL  ")), Some(ShellKind::Wsl));
+        assert_eq!(parse_shell_kind(Some("cmd")), Some(ShellKind::Cmd));
+        // Unknown / empty / absent → None (caller falls back to default_shell).
+        assert_eq!(parse_shell_kind(Some("bash")), None);
+        assert_eq!(parse_shell_kind(Some("")), None);
+        assert_eq!(parse_shell_kind(None), None);
+    }
+
+    #[test]
+    fn requested_kind_resolves_to_named_program() {
+        // The spawn path feeds parse_shell_kind's result into resolve_windows_shell;
+        // confirm each named kind maps to its program (independent of host PATH).
+        assert_eq!(
+            resolve_windows_shell(parse_shell_kind(Some("pwsh")), never, None).program,
+            "pwsh.exe"
+        );
+        assert_eq!(
+            resolve_windows_shell(parse_shell_kind(Some("powershell")), never, None).program,
+            "powershell.exe"
+        );
+        assert_eq!(
+            resolve_windows_shell(parse_shell_kind(Some("wsl")), never, None).program,
+            "wsl.exe"
+        );
+        assert_eq!(
+            resolve_windows_shell(parse_shell_kind(Some("cmd")), never, Some("X")).program,
+            "X"
         );
     }
 

@@ -81,6 +81,11 @@ pub struct SpawnConfig {
     // Local-only:
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Optional local shell selector (`"powershell"`/`"pwsh"`/`"wsl"`/`"cmd"`, or
+    /// absent for the host default). Ignored for `kind: "ssh"`. Drives which
+    /// program `LocalSession` launches via `session::local_shell_program`.
+    #[serde(default)]
+    pub shell: Option<String>,
     // SSH-only:
     #[serde(default)]
     pub ssh: Option<SshSpawnParams>,
@@ -93,8 +98,10 @@ pub async fn spawn(
     on_event: Channel<SessionEvent>,
 ) -> Result<u32, String> {
     let session: Arc<dyn Session + Send + Sync> = match config.kind {
-        SpawnKind::Local => LocalSession::spawn(config.cols, config.rows, config.cwd, on_event)
-            .map_err(|e| e.to_string())?,
+        SpawnKind::Local => {
+            LocalSession::spawn(config.cols, config.rows, config.cwd, config.shell, on_event)
+                .map_err(|e| e.to_string())?
+        }
         SpawnKind::Ssh => {
             let params = config
                 .ssh

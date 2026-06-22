@@ -26,6 +26,18 @@ export interface ToDoItem {
 export interface Project {
   id: string;
   name: string;
+  /**
+   * Connection kind the project reopens with. `"ssh"` (default — pre-existing
+   * catalogs were all SSH) reopens an ssh session; `"local"` reopens a local
+   * shell. May be absent on catalogs written before local projects existed.
+   */
+  kind?: "ssh" | "local";
+  /**
+   * For `kind === "local"`: which local shell to relaunch
+   * (`"powershell"`/`"pwsh"`/`"wsl"`/`"cmd"`, or empty for the host default).
+   * Empty/absent for SSH projects.
+   */
+  shell?: string;
   host: string;
   port: number;
   username: string;
@@ -35,6 +47,20 @@ export interface Project {
   focused_session_id?: string | null;
   /** Per-project ToDos. May be absent on catalogs written before W9 (default []). */
   todos?: ToDoItem[];
+}
+
+/**
+ * The `shell` selector tag a LOCAL spawn carries — the SHARED IPC contract with
+ * the Rust `SpawnConfig.shell` field. Defined HERE (not in the fenced
+ * `src/term/pane.ts`) so the sidebar can attach it to a local spawn without
+ * editing the `SpawnConfig` union: the sidebar builds the local config as
+ * `SpawnConfig & LocalSpawnExtras` (see `sidebar.ts`), and `pane.ts` spreads the
+ * whole spawn object into the `spawn` invoke payload, so the extra `shell`
+ * property flows through to the backend untouched.
+ */
+export interface LocalSpawnExtras {
+  /** `"powershell"`/`"pwsh"`/`"wsl"`/`"cmd"`, or absent for the host default. */
+  shell?: string;
 }
 
 /** The whole persisted catalog. */

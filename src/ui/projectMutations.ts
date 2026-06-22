@@ -14,6 +14,30 @@ export interface NewConnectionInput {
   rootDirectory: string;
 }
 
+/** Parameters for creating a new LOCAL-shell project from the creation flow. */
+export interface NewLocalInput {
+  name: string;
+  /** `"powershell"`/`"pwsh"`/`"wsl"`/`"cmd"`, or "" for the host default. */
+  shell: string;
+  rootDirectory: string;
+}
+
+/** Human label for a local shell tag (for the project's fallback name). */
+export function localShellLabel(shell: string): string {
+  switch (shell) {
+    case "pwsh":
+      return "PowerShell 7";
+    case "powershell":
+      return "PowerShell";
+    case "wsl":
+      return "WSL";
+    case "cmd":
+      return "Command Prompt";
+    default:
+      return "Local shell";
+  }
+}
+
 /** A project's ToDos, defaulting to [] for catalogs written before W9. */
 export function projectTodos(project: Project): ToDoItem[] {
   return project.todos ?? [];
@@ -24,9 +48,30 @@ export function makeProject(input: NewConnectionInput): Project {
   return {
     id: crypto.randomUUID(),
     name: input.name.trim() || input.host.trim() || "Connection",
+    kind: "ssh",
+    shell: "",
     host: input.host.trim(),
     port: input.port,
     username: input.username.trim(),
+    root_directory: input.rootDirectory.trim(),
+    sessions: [],
+    pane_layout: null,
+    focused_session_id: null,
+    todos: [],
+  };
+}
+
+/** Build a fresh LOCAL-shell project (uuid id, no sessions/layout yet). PURE. */
+export function makeLocalProject(input: NewLocalInput): Project {
+  const shell = input.shell.trim();
+  return {
+    id: crypto.randomUUID(),
+    name: input.name.trim() || localShellLabel(shell),
+    kind: "local",
+    shell,
+    host: "",
+    port: 22,
+    username: "",
     root_directory: input.rootDirectory.trim(),
     sessions: [],
     pane_layout: null,

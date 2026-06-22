@@ -19,7 +19,7 @@ use base64::Engine;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use tauri::ipc::Channel;
 
-use crate::session::{default_shell, Session, SessionEvent};
+use crate::session::{local_shell_program, Session, SessionEvent};
 
 /// Read buffer / coalescing ceiling. One `read()` already coalesces what's
 /// available up to this size into a single batch (plan §2.2: keep batches
@@ -33,14 +33,17 @@ pub struct LocalSession {
 }
 
 impl LocalSession {
-    /// Production entry point: streams events to the frontend Channel.
+    /// Production entry point: streams events to the frontend Channel. `shell` is
+    /// the optional frontend shell tag (`"powershell"`/`"pwsh"`/`"wsl"`/`"cmd"`,
+    /// or `None` for the host default) — see [`local_shell_program`].
     pub fn spawn(
         cols: u16,
         rows: u16,
         cwd: Option<String>,
+        shell: Option<String>,
         on_event: Channel<SessionEvent>,
     ) -> anyhow::Result<Arc<LocalSession>> {
-        Self::spawn_with_sink(cols, rows, cwd, move |ev| {
+        Self::spawn_with_sink(cols, rows, cwd, shell, move |ev| {
             let _ = on_event.send(ev);
         })
     }
@@ -52,6 +55,7 @@ impl LocalSession {
         cols: u16,
         rows: u16,
         cwd: Option<String>,
+        shell: Option<String>,
         sink: F,
     ) -> anyhow::Result<Arc<LocalSession>>
     where
@@ -65,7 +69,7 @@ impl LocalSession {
             pixel_height: 0,
         })?;
 
-        let mut cmd = CommandBuilder::new(default_shell());
+        let mut cmd = CommandBuilder::new(local_shell_program(shell.as_deref()));
         // Preserve the parent environment (PATH/HOME on Unix, SystemRoot/COMSPEC
         // on Windows) — the inverse of the Catalyst strip-everything policy (plan W2).
         for (k, v) in std::env::vars() {
@@ -177,7 +181,7 @@ mod tests {
     #[test]
     fn local_pty_echoes_command_output() {
         let (tx, rx) = mpsc::channel::<String>();
-        let session = LocalSession::spawn_with_sink(80, 24, None, move |ev| {
+        let session = LocalSession::spawn_with_sink(80, 24, None, None, move |ev| {
             if let SessionEvent::Output(b64) = ev {
                 if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
                     let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());

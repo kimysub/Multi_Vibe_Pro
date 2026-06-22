@@ -11,6 +11,8 @@ import assert from "node:assert/strict";
 import type { Catalog, Project } from "../src/ipc.ts";
 import {
   makeProject,
+  makeLocalProject,
+  localShellLabel,
   addProject,
   replaceProject,
   addTodo,
@@ -42,6 +44,8 @@ test("makeProject fills defaults and a fresh uuid", () => {
   assert.equal(a.username, "u");
   assert.equal(a.root_directory, "/srv");
   assert.equal(a.name, "h.example", "blank name falls back to host");
+  assert.equal(a.kind, "ssh", "SSH project carries kind=ssh");
+  assert.equal(a.shell, "", "SSH project has no shell tag");
   assert.deepEqual(a.todos, []);
   assert.equal(typeof a.id, "string");
   assert.ok(a.id.length >= 8);
@@ -49,6 +53,36 @@ test("makeProject fills defaults and a fresh uuid", () => {
   const b = makeProject({ name: "Named", host: "h2", port: 22, username: "u", rootDirectory: "" });
   assert.equal(b.name, "Named");
   assert.notEqual(a.id, b.id, "each project gets a distinct id");
+});
+
+test("makeLocalProject sets kind=local + the shell tag and a sensible name", () => {
+  const ps = makeLocalProject({ name: "", shell: "powershell", rootDirectory: "" });
+  assert.equal(ps.kind, "local");
+  assert.equal(ps.shell, "powershell");
+  assert.equal(ps.host, "", "local project has no host");
+  assert.equal(ps.username, "");
+  assert.equal(ps.name, "PowerShell", "blank name falls back to the shell label");
+  assert.deepEqual(ps.todos, []);
+
+  const wsl = makeLocalProject({ name: "Box", shell: "wsl", rootDirectory: "/home/me" });
+  assert.equal(wsl.kind, "local");
+  assert.equal(wsl.shell, "wsl");
+  assert.equal(wsl.name, "Box", "explicit name wins");
+  assert.equal(wsl.root_directory, "/home/me");
+
+  // An empty shell tag means "host default": named "Local shell".
+  const def = makeLocalProject({ name: "", shell: "", rootDirectory: "" });
+  assert.equal(def.shell, "");
+  assert.equal(def.name, "Local shell");
+});
+
+test("localShellLabel maps each tag to a human label", () => {
+  assert.equal(localShellLabel("pwsh"), "PowerShell 7");
+  assert.equal(localShellLabel("powershell"), "PowerShell");
+  assert.equal(localShellLabel("wsl"), "WSL");
+  assert.equal(localShellLabel("cmd"), "Command Prompt");
+  assert.equal(localShellLabel(""), "Local shell", "unknown/empty -> default label");
+  assert.equal(localShellLabel("bash"), "Local shell");
 });
 
 test("addProject appends without mutating the input catalog", () => {

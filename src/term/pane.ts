@@ -202,6 +202,23 @@ export class Pane {
       onEvent: this.channel,
     });
     this.backendId = id;
+
+    // Authoritative connect-time resync: the remote PTY was created at the size
+    // xterm reported when `spawn()` was called, but that size may be wrong — the
+    // constructor's `fit.fit()` ran before the layout sized this pane's
+    // container (`.pane` is `position: absolute` with no dimensions until
+    // `relayout()`/`placeEl()` runs), so xterm fell back to its default
+    // geometry. The corrective `onResize` either never fires (post-layout size
+    // equals the default) or fires while `backendId` is still null (before this
+    // await resolves) and is dropped by the onResize guard. Re-fit to the now
+    // sized container and push the true size UNCONDITIONALLY so the remote PTY
+    // matches the displayed terminal from the first prompt — otherwise line
+    // wrapping happens at the wrong column and cursor/echo desync, which the
+    // user sees as "input not entered correctly + weird newlines".
+    if (this.container.clientWidth > 0 && this.container.clientHeight > 0) {
+      this.fit.fit();
+    }
+    void invoke("resize", { id, cols: this.term.cols, rows: this.term.rows });
   }
 
   private writeBytes(bytes: Uint8Array): void {

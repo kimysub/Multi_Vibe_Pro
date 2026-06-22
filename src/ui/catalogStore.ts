@@ -11,6 +11,8 @@ import { addProject, replaceProject } from "./projectMutations";
 
 export {
   makeProject,
+  makeLocalProject,
+  localShellLabel,
   addProject,
   replaceProject,
   addTodo,
@@ -18,7 +20,7 @@ export {
   deleteTodo,
   projectTodos,
 } from "./projectMutations";
-export type { NewConnectionInput } from "./projectMutations";
+export type { NewConnectionInput, NewLocalInput } from "./projectMutations";
 
 /**
  * Mutable holder for the loaded catalog + the currently-selected project.

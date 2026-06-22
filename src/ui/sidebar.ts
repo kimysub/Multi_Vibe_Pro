@@ -1,17 +1,22 @@
-// The LEFT sidebar (plan W9-1): project list -> the selected project's sessions
-// + ToDos, a "New connection" form, and a "Local shell" button. Mirrors the Mac
-// app's WorkstationView sidebar (Architecture.md §2.1: header -> projects ->
-// ToDos), adapted to vanilla TS.
+// The LEFT sidebar (plan W9-1, reworked): a prominent top "+ New" button opens a
+// creation flow that first PICKS A CONNECTION TYPE (SSH / Local PowerShell /
+// Local WSL / Local cmd), then shows the matching form. Below it: the PROJECTS
+// list (a project IS its connection — selecting one opens/focuses its terminal
+// directly) and the selected project's TODOS. The old per-project SESSIONS list
+// and the bottom-anchored "New connection" form are gone.
 //
 // The sidebar owns no tiling logic: it asks the Workstation to open/focus panes
-// and drives the CatalogStore for projects + ToDos. Connection secrets (the SSH
-// password / PEM) are used only to spawn; only host/port/username/root persist.
+// via its public openSession/focusOrOpenSession API and drives the CatalogStore
+// for projects + ToDos. Connection secrets (the SSH password / PEM) are used only
+// to spawn; only host/port/username/root + the local shell kind persist.
 
-import type { Project, SessionRecord } from "../ipc";
+import type { Project } from "../ipc";
+import type { LocalSpawnExtras } from "../ipc";
 import type { SpawnConfig, SshAuth } from "../term/pane";
 import {
   CatalogStore,
   makeProject,
+  makeLocalProject,
   addTodo,
   toggleTodo,
   deleteTodo,
@@ -25,6 +30,23 @@ export interface SidebarWorkstation {
   /** Focus a live session, or open it (with `spawn`) if not yet mounted. */
   focusOrOpenSession(sessionId: string, spawn: SpawnConfig): void;
 }
+
+/** The connection types the creation flow offers. */
+type CreateType = "ssh" | "powershell" | "pwsh" | "wsl" | "cmd";
+
+/** Maps a local CreateType to the backend/catalog shell tag. */
+const LOCAL_SHELL_TAG: Partial<Record<CreateType, string>> = {
+  powershell: "powershell",
+  pwsh: "pwsh",
+  wsl: "wsl",
+  cmd: "cmd",
+};
+
+/** The creation flow's state: closed, picking a type, or filling a form. */
+type CreateState =
+  | { phase: "closed" }
+  | { phase: "pick" }
+  | { phase: "form"; type: CreateType };
 
 /** Build a small element with class + text. */
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -44,6 +66,8 @@ export class Sidebar {
   private readonly workstation: SidebarWorkstation;
   /** Most recent SSH auth per project id (kept in memory only, never persisted). */
   private readonly authByProject = new Map<string, SshAuth>();
+  /** The creation flow's current phase (top "+ New"). */
+  private create: CreateState = { phase: "closed" };
 
   constructor(root: HTMLElement, store: CatalogStore, workstation: SidebarWorkstation) {
     this.root = root;
@@ -56,26 +80,235 @@ export class Sidebar {
   /** Re-render the whole sidebar from current store state. */
   private render(): void {
     this.root.replaceChildren();
-    this.root.append(
-      this.renderHeader(),
-      this.renderProjectList(),
-      this.renderSelectedDetail(),
-      this.renderNewConnection(),
-    );
+    this.root.append(this.renderHeader());
+    if (this.create.phase !== "closed") {
+      this.root.append(this.renderCreateFlow());
+    }
+    this.root.append(this.renderProjectList(), this.renderSelectedDetail());
   }
 
   private renderHeader(): HTMLElement {
     const header = el("div", "sidebar-header");
     header.append(el("h1", "sidebar-title", "Multi Vibe Pro"));
-    const local = el("button", "sidebar-button local-shell", "+ Local shell");
-    local.title = "Open a local shell pane";
-    local.addEventListener("click", () => {
-      const config: SpawnConfig = { kind: "local" };
-      this.workstation.openSession(config);
+    const add = el("button", "sidebar-button new-button", "+ New");
+    add.title = "Create a new connection";
+    add.addEventListener("click", () => {
+      // Toggle the picker: a second click on "+ New" closes the open flow.
+      this.create = this.create.phase === "closed" ? { phase: "pick" } : { phase: "closed" };
+      this.render();
     });
-    header.append(local);
+    header.append(add);
     return header;
   }
+
+  // ── Creation flow ─────────────────────────────────────────────────────────
+
+  private renderCreateFlow(): HTMLElement {
+    const section = el("div", "sidebar-section create-flow");
+    if (this.create.phase === "pick") {
+      section.append(this.renderTypePicker());
+    } else if (this.create.phase === "form") {
+      section.append(
+        this.create.type === "ssh"
+          ? this.renderSshForm()
+          : this.renderLocalForm(this.create.type),
+      );
+    }
+    return section;
+  }
+
+  private renderTypePicker(): HTMLElement {
+    const block = el("div", "sidebar-block type-picker");
+    block.append(el("div", "sidebar-section-title", "New connection"));
+    const choices: ReadonlyArray<readonly [CreateType, string]> = [
+      ["ssh", "SSH"],
+      ["powershell", "Local PowerShell"],
+      ["pwsh", "Local PowerShell 7"],
+      ["wsl", "Local WSL"],
+      ["cmd", "Local Command Prompt"],
+    ];
+    const list = el("div", "type-list");
+    for (const [type, label] of choices) {
+      const button = el("button", "sidebar-button type-choice", label);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        this.create = { phase: "form", type };
+        this.render();
+      });
+      list.append(button);
+    }
+    block.append(list);
+    block.append(this.cancelButton());
+    return block;
+  }
+
+  /** A "Cancel" link that closes the creation flow. */
+  private cancelButton(): HTMLButtonElement {
+    const cancel = el("button", "create-cancel", "Cancel");
+    cancel.type = "button";
+    cancel.addEventListener("click", () => {
+      this.create = { phase: "closed" };
+      this.render();
+    });
+    return cancel;
+  }
+
+  /** A "← Back" link returning to the type picker. */
+  private backButton(): HTMLButtonElement {
+    const back = el("button", "create-cancel", "← Back");
+    back.type = "button";
+    back.addEventListener("click", () => {
+      this.create = { phase: "pick" };
+      this.render();
+    });
+    return back;
+  }
+
+  private renderLocalForm(type: CreateType): HTMLElement {
+    const shellTag = LOCAL_SHELL_TAG[type] ?? "";
+    const titles: Partial<Record<CreateType, string>> = {
+      powershell: "Local PowerShell",
+      pwsh: "Local PowerShell 7",
+      wsl: "Local WSL",
+      cmd: "Local Command Prompt",
+    };
+    const block = el("div", "sidebar-block local-form");
+    block.append(el("div", "sidebar-section-title", titles[type] ?? "Local shell"));
+
+    const form = el("form", "connection-form");
+    const name = this.textField(form, "name", "Name (optional)", "");
+    const rootDir = this.textField(form, "rootDir", "Working dir (optional)", "");
+
+    const create = el("button", "sidebar-button connect", "Create");
+    create.type = "submit";
+    form.append(create);
+
+    const actions = el("div", "create-actions");
+    actions.append(this.backButton(), this.cancelButton());
+    form.append(actions);
+
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const project = makeLocalProject({
+        name: name.value,
+        shell: shellTag,
+        rootDirectory: rootDir.value,
+      });
+      this.store.createProject(project);
+      this.create = { phase: "closed" };
+      this.workstation.openSession(this.spawnFor(project));
+      this.render();
+    });
+
+    block.append(form);
+    return block;
+  }
+
+  private renderSshForm(): HTMLElement {
+    const block = el("div", "sidebar-block ssh-form");
+    block.append(el("div", "sidebar-section-title", "SSH connection"));
+
+    const form = el("form", "connection-form");
+
+    const name = this.textField(form, "name", "Name (optional)", "");
+    const host = this.textField(form, "host", "Host", "");
+    const port = this.textField(form, "port", "Port", "22");
+    port.type = "number";
+    const username = this.textField(form, "username", "Username", "");
+    const rootDir = this.textField(form, "rootDir", "Working dir (optional)", "");
+
+    // Auth selector: password OR key.
+    const authRow = el("div", "field auth-method");
+    const authLabel = el("label", "field-label", "Auth");
+    const authSelect = el("select", "auth-select");
+    for (const [value, text] of [
+      ["password", "Password"],
+      ["key", "Key (PEM)"],
+    ] as const) {
+      const opt = el("option", undefined, text);
+      opt.value = value;
+      authSelect.append(opt);
+    }
+    authRow.append(authLabel, authSelect);
+    form.append(authRow);
+
+    // Password field.
+    const passwordField = el("div", "field auth-password");
+    const password = el("input", "field-input");
+    password.type = "password";
+    password.placeholder = "Password";
+    passwordField.append(el("label", "field-label", "Password"), password);
+
+    // Key fields (PEM + optional passphrase).
+    const keyField = el("div", "field auth-key");
+    keyField.hidden = true;
+    const pem = el("textarea", "field-input pem-input");
+    pem.placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----";
+    pem.rows = 4;
+    const passphrase = el("input", "field-input");
+    passphrase.type = "password";
+    passphrase.placeholder = "Passphrase (optional)";
+    keyField.append(el("label", "field-label", "Private key (PEM)"), pem, passphrase);
+
+    form.append(passwordField, keyField);
+
+    authSelect.addEventListener("change", () => {
+      const useKey = authSelect.value === "key";
+      keyField.hidden = !useKey;
+      passwordField.hidden = useKey;
+    });
+
+    const error = el("div", "form-error");
+    error.hidden = true;
+    form.append(error);
+
+    const connect = el("button", "sidebar-button connect", "Connect");
+    connect.type = "submit";
+    form.append(connect);
+
+    const actions = el("div", "create-actions");
+    actions.append(this.backButton(), this.cancelButton());
+    form.append(actions);
+
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      error.hidden = true;
+      const hostValue = host.value.trim();
+      const userValue = username.value.trim();
+      if (hostValue === "" || userValue === "") {
+        error.textContent = "Host and username are required.";
+        error.hidden = false;
+        return;
+      }
+      const portValue = Number.parseInt(port.value, 10);
+      const auth: SshAuth =
+        authSelect.value === "key"
+          ? {
+              method: "key",
+              pem: pem.value,
+              ...(passphrase.value ? { passphrase: passphrase.value } : {}),
+            }
+          : { method: "password", password: password.value };
+
+      const project = makeProject({
+        name: name.value,
+        host: hostValue,
+        port: Number.isFinite(portValue) && portValue > 0 ? portValue : 22,
+        username: userValue,
+        rootDirectory: rootDir.value,
+      });
+      this.authByProject.set(project.id, auth);
+      this.store.createProject(project);
+      this.create = { phase: "closed" };
+      this.workstation.openSession(this.spawnFor(project));
+      this.render();
+    });
+
+    block.append(form);
+    return block;
+  }
+
+  // ── Projects + ToDos ────────────────────────────────────────────────────────
 
   private renderProjectList(): HTMLElement {
     const section = el("div", "sidebar-section projects");
@@ -97,16 +330,46 @@ export class Sidebar {
     const item = el("li", "project-row");
     if (project.id === this.store.selectedProjectId) item.classList.add("selected");
     const button = el("button", "project-button", project.name);
-    const meta = project.host
-      ? `${project.username ? project.username + "@" : ""}${project.host}`
-      : "local";
+    const meta =
+      project.kind === "local" || !project.host
+        ? this.localMeta(project)
+        : `${project.username ? project.username + "@" : ""}${project.host}`;
     button.append(el("span", "project-meta", meta));
+    // A project IS its connection: selecting it opens/focuses its terminal.
     button.addEventListener("click", () => {
       this.store.select(project.id);
+      this.openProject(project);
       this.render();
     });
     item.append(button);
     return item;
+  }
+
+  /** Short meta label for a local project (its shell, or "local"). */
+  private localMeta(project: Project): string {
+    switch (project.shell) {
+      case "pwsh":
+        return "local · PowerShell 7";
+      case "powershell":
+        return "local · PowerShell";
+      case "wsl":
+        return "local · WSL";
+      case "cmd":
+        return "local · Command Prompt";
+      default:
+        return "local";
+    }
+  }
+
+  /** Open (or focus) the project's session — a project maps to one connection. */
+  private openProject(project: Project): void {
+    const focused = project.focused_session_id;
+    const spawn = this.spawnFor(project);
+    if (focused) {
+      this.workstation.focusOrOpenSession(focused, spawn);
+    } else {
+      this.workstation.openSession(spawn);
+    }
   }
 
   private renderSelectedDetail(): HTMLElement {
@@ -116,34 +379,8 @@ export class Sidebar {
       section.append(el("div", "empty-hint", "Select a project."));
       return section;
     }
-    section.append(this.renderSessions(project), this.renderTodos(project));
+    section.append(this.renderTodos(project));
     return section;
-  }
-
-  private renderSessions(project: Project): HTMLElement {
-    const block = el("div", "sidebar-block sessions");
-    block.append(el("div", "sidebar-section-title", "Sessions"));
-    const list = el("ul", "session-list");
-    const sessions = [...project.sessions].sort((a, b) => a.order - b.order);
-    if (sessions.length === 0) {
-      list.append(el("li", "empty-hint", "No sessions."));
-    } else {
-      for (const session of sessions) {
-        list.append(this.renderSessionRow(project, session));
-      }
-    }
-    block.append(list);
-    return block;
-  }
-
-  private renderSessionRow(project: Project, session: SessionRecord): HTMLElement {
-    const item = el("li", "session-row");
-    const button = el("button", "session-button", session.title || "Session");
-    button.addEventListener("click", () => {
-      this.workstation.focusOrOpenSession(session.id, this.spawnFor(project));
-    });
-    item.append(button);
-    return item;
   }
 
   private renderTodos(project: Project): HTMLElement {
@@ -197,112 +434,6 @@ export class Sidebar {
     return block;
   }
 
-  private renderNewConnection(): HTMLElement {
-    const section = el("div", "sidebar-section new-connection");
-    const details = el("details", "new-connection-details");
-    const summary = el("summary", "sidebar-section-title", "New connection");
-    details.append(summary);
-
-    const form = el("form", "connection-form");
-
-    const name = this.textField(form, "name", "Name (optional)", "");
-    const host = this.textField(form, "host", "Host", "");
-    const port = this.textField(form, "port", "Port", "22");
-    port.type = "number";
-    const username = this.textField(form, "username", "Username", "");
-    const rootDir = this.textField(form, "rootDir", "Working dir (optional)", "");
-
-    // Auth selector: password OR key.
-    const authRow = el("div", "field auth-method");
-    const authLabel = el("label", "field-label", "Auth");
-    const authSelect = el("select", "auth-select");
-    for (const [value, text] of [
-      ["password", "Password"],
-      ["key", "Key (PEM)"],
-    ] as const) {
-      const opt = el("option", undefined, text);
-      opt.value = value;
-      authSelect.append(opt);
-    }
-    authRow.append(authLabel, authSelect);
-    form.append(authRow);
-
-    // Password field.
-    const passwordField = el("div", "field auth-password");
-    const password = el("input", "field-input");
-    password.type = "password";
-    password.placeholder = "Password";
-    passwordField.append(el("label", "field-label", "Password"), password);
-
-    // Key fields (PEM + optional passphrase).
-    const keyField = el("div", "field auth-key");
-    keyField.hidden = true;
-    const pem = el("textarea", "field-input pem-input");
-    pem.placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----";
-    pem.rows = 4;
-    const passphrase = el("input", "field-input");
-    passphrase.type = "password";
-    passphrase.placeholder = "Passphrase (optional)";
-    keyField.append(
-      el("label", "field-label", "Private key (PEM)"),
-      pem,
-      passphrase,
-    );
-
-    form.append(passwordField, keyField);
-
-    authSelect.addEventListener("change", () => {
-      const useKey = authSelect.value === "key";
-      keyField.hidden = !useKey;
-      passwordField.hidden = useKey;
-    });
-
-    const error = el("div", "form-error");
-    error.hidden = true;
-    form.append(error);
-
-    const connect = el("button", "sidebar-button connect", "Connect");
-    connect.type = "submit";
-    form.append(connect);
-
-    form.addEventListener("submit", (e) => {
-      e.preventDefault();
-      error.hidden = true;
-      const hostValue = host.value.trim();
-      const userValue = username.value.trim();
-      if (hostValue === "" || userValue === "") {
-        error.textContent = "Host and username are required.";
-        error.hidden = false;
-        return;
-      }
-      const portValue = Number.parseInt(port.value, 10);
-      const auth: SshAuth =
-        authSelect.value === "key"
-          ? {
-              method: "key",
-              pem: pem.value,
-              ...(passphrase.value ? { passphrase: passphrase.value } : {}),
-            }
-          : { method: "password", password: password.value };
-
-      const project = makeProject({
-        name: name.value,
-        host: hostValue,
-        port: Number.isFinite(portValue) && portValue > 0 ? portValue : 22,
-        username: userValue,
-        rootDirectory: rootDir.value,
-      });
-      this.authByProject.set(project.id, auth);
-      this.store.createProject(project);
-      this.workstation.openSession(this.spawnFor(project));
-      this.render();
-    });
-
-    details.append(form);
-    section.append(details);
-    return section;
-  }
-
   /** A labelled text input appended to `form`; returns the input element. */
   private textField(
     form: HTMLElement,
@@ -320,13 +451,32 @@ export class Sidebar {
     return input;
   }
 
-  /** Build the spawn config for a project (ssh with its in-memory auth, or local).
-   *  Connection secrets are never persisted, so a project restored from disk has
-   *  no captured auth: we spawn ssh with empty credentials and let the backend
-   *  report the auth failure inline in the pane (the task's "can't spawn shows an
-   *  inline message" path). Re-running "New connection" re-captures credentials. */
+  /** Build the spawn config for a project (ssh with its in-memory auth, or local
+   *  with its persisted shell kind).
+   *
+   *  Connection secrets are never persisted, so an SSH project restored from disk
+   *  has no captured auth: we spawn ssh with empty credentials and let the backend
+   *  report the auth failure inline in the pane. Re-running the SSH form
+   *  re-captures credentials.
+   *
+   *  The local branch attaches the persisted `shell` tag. The `SpawnConfig` union
+   *  lives in the fenced `src/term/pane.ts` (which this agent must NOT edit) and
+   *  has no `shell` field; to add it WITHOUT editing that file — and without
+   *  tripping tsc's excess-property check on an object literal — we widen the
+   *  literal to `SpawnConfig & LocalSpawnExtras` (`LocalSpawnExtras` is defined in
+   *  ipc.ts). `pane.ts` spreads the whole spawn object into the `spawn` invoke
+   *  payload (`{ ...this.spawnConfig }`), so the extra `shell` property flows
+   *  through to the Rust `SpawnConfig.shell` field untouched. */
   private spawnFor(project: Project): SpawnConfig {
-    if (!project.host) return { kind: "local" };
+    const isLocal = project.kind === "local" || !project.host;
+    if (isLocal) {
+      const local: SpawnConfig & LocalSpawnExtras = {
+        kind: "local",
+        ...(project.root_directory ? { cwd: project.root_directory } : {}),
+        ...(project.shell ? { shell: project.shell } : {}),
+      };
+      return local;
+    }
     const auth: SshAuth =
       this.authByProject.get(project.id) ?? { method: "password", password: "" };
     return {

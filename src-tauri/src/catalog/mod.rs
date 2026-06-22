@@ -147,4 +147,48 @@ mod tests {
         assert_eq!(cat.projects.len(), 1);
         assert!(cat.projects[0].todos.is_empty());
     }
+
+    /// BACKWARD COMPAT: a pre-local catalog (no `kind`/`shell` keys) must load with
+    /// `kind` defaulting to `"ssh"` (every old project was an SSH connection) and
+    /// an empty `shell` tag (`#[serde(default ...)]`).
+    #[test]
+    fn pre_local_catalog_defaults_kind_to_ssh() {
+        let pid = "33333333-3333-3333-3333-333333333333";
+        let json = format!(
+            r#"{{ "projects": [ {{
+                "id": "{pid}", "name": "Old", "host": "h", "port": 22, "username": "u"
+            }} ] }}"#
+        );
+        let cat: Catalog = serde_json::from_str(&json).expect("legacy catalog must deserialize");
+        assert_eq!(cat.projects[0].kind, "ssh");
+        assert_eq!(cat.projects[0].shell, "");
+    }
+
+    /// A LOCAL project persists `kind: "local"` + its `shell` tag and may omit the
+    /// SSH coordinates (host/username default to empty, port to 22), so a restored
+    /// local project relaunches the same shell.
+    #[test]
+    fn local_project_round_trips_kind_and_shell() {
+        let pid = "44444444-4444-4444-4444-444444444444";
+        let json = format!(
+            r#"{{ "projects": [ {{
+                "id": "{pid}", "name": "WSL box", "kind": "local", "shell": "wsl",
+                "root_directory": "/home/me"
+            }} ] }}"#
+        );
+        let cat: Catalog = serde_json::from_str(&json).expect("local project must deserialize");
+        let p = &cat.projects[0];
+        assert_eq!(p.kind, "local");
+        assert_eq!(p.shell, "wsl");
+        assert_eq!(p.host, "", "a local project has no host");
+        assert_eq!(p.port, 22, "missing port defaults to 22");
+        assert_eq!(p.username, "");
+        assert_eq!(p.root_directory, "/home/me");
+
+        // Re-serialize and confirm the contract field names survive.
+        let out = serde_json::to_value(&cat).expect("serialize");
+        let proj = &out["projects"][0];
+        assert_eq!(proj["kind"], "local");
+        assert_eq!(proj["shell"], "wsl");
+    }
 }

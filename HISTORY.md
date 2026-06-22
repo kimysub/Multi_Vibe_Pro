@@ -2,6 +2,37 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-22 — Fix: SSH shell typing/newline bug + sidebar rework (connection types, drop Sessions)
+- **BUG — broken typing + weird newlines over SSH (root-caused + fixed)**: connect-time
+  PTY-size desync. A pane's `.pane` container is `position:absolute` with NO size until
+  `relayout()` runs, but `Pane` was constructed + `fit()`-ed on that zero-size container
+  → xterm fell back to its 80×24 default → that wrong size was sent to `request_pty`, and
+  the corrective resize was dropped (`onResize` is guarded on `backendId!==null`, which is
+  null until `spawn()`'s await resolves, and `onResize` only fires on a size CHANGE). So the
+  remote PTY stayed at the wrong cols → wrapping at the wrong column + cursor/echo desync.
+  FIX (`src/term/pane.ts` spawn, after `backendId` is set): re-fit (container is now sized,
+  since `relayout()` runs synchronously before the await resumes) + send an UNCONDITIONAL
+  `resize`, so the remote PTY always matches the displayed terminal at connect time. Covers
+  reconnect too (re-uses `spawn()`); pane view-identity preserved. (≙ the Mac app's P3 fix.)
+- **Sidebar rework** (`src/ui/sidebar.ts` + `ipc.ts`/`projectMutations.ts`/`catalogStore.ts`/
+  `styles.css`): removed the unnecessary SESSIONS section (a project IS its connection →
+  selecting it opens/focuses its terminal directly). Replaced the bottom-anchored "New
+  connection" with a prominent TOP **"+ New"** button → a connection-TYPE picker: **SSH /
+  Local PowerShell / Local PowerShell 7 / Local WSL / Local Command Prompt**.
+- **Local shell kinds** (`commands.rs` `SpawnConfig.shell` → `local_session.rs` →
+  `session::local_shell_program` → `shell::parse_shell_kind`/`resolve_windows_shell`): Local
+  WSL launches `wsl.exe`, Local PowerShell `powershell.exe`, pwsh `pwsh.exe`, cmd `%COMSPEC%`;
+  absent/unknown → `default_shell()` (so non-Windows still uses `$SHELL`). The chosen kind is
+  persisted on the local `Project` (`kind`/`shell`, serde-defaulted for old-catalog compat).
+- **Note**: the TS `SpawnConfig` lives in the bug-fix-owned `pane.ts`, so the local `shell`
+  field rides a `SpawnConfig & LocalSpawnExtras` intersection (in `ipc.ts`) without editing
+  `pane.ts`; it spreads through to the Rust `SpawnConfig.shell`. SSH secrets stay in-memory only.
+- **Architect THOROUGH review: APPROVED** (the typing fix's timing is correct; both transports
+  covered; baseline intact). The LIVE SSH-typing retest + live ConPTY shell launch are the
+  on-device gates (the user retests on Windows).
+- **Gates**: `cargo test` 103/0 · `cargo build` 0 warnings · pure-Rust · `npm run build` green ·
+  `npm run test:unit` 44/0 · Playwright screenshot of the new top "+ New" type picker.
+
 ## 2026-06-22 — W9: workstation UI chrome (left sidebar + pane toolbar + right file/git panel)
 - **Why**: the Windows app previously rendered ONLY a bare pane-tiling area (single
   `#terminal` div) — no sidebar, no toolbar, no file panel — so it looked nothing like

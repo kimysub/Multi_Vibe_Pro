@@ -32,8 +32,24 @@ pub struct ToDoItem {
 pub struct Project {
     pub id: Uuid,
     pub name: String,
+    /// Connection kind the project reopens with: `"ssh"` (default — every
+    /// pre-existing catalog entry was an SSH connection) or `"local"`. Drives
+    /// which `SpawnConfig` the frontend rebuilds on restore. `#[serde(default)]`
+    /// so catalogs written before local projects existed still load as `"ssh"`.
+    #[serde(default = "default_project_kind")]
+    pub kind: String,
+    /// For `kind == "local"`: which local shell to relaunch
+    /// (`"powershell"`/`"pwsh"`/`"wsl"`/`"cmd"`, or empty for the host default).
+    /// Empty/absent for SSH projects. `#[serde(default)]` for backward compat.
+    #[serde(default)]
+    pub shell: String,
+    /// SSH coordinates. Defaulted so a `kind == "local"` project may omit them
+    /// (a local project has no host/username; the frontend sends empties).
+    #[serde(default)]
     pub host: String,
+    #[serde(default = "default_ssh_port")]
     pub port: u16,
+    #[serde(default)]
     pub username: String,
     #[serde(default)]
     pub root_directory: String,
@@ -48,4 +64,14 @@ pub struct Project {
     /// so catalogs written before W9 (no `todos` key) still load as an empty list.
     #[serde(default)]
     pub todos: Vec<ToDoItem>,
+}
+
+/// Pre-local catalogs had no `kind` field; every entry was an SSH connection.
+fn default_project_kind() -> String {
+    "ssh".to_string()
+}
+
+/// Default SSH port for a project missing the field (a local project omits it).
+fn default_ssh_port() -> u16 {
+    22
 }

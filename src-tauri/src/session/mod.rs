@@ -57,3 +57,20 @@ pub fn default_shell() -> String {
         std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())
     }
 }
+
+/// Resolves the program a local session should launch for a frontend-supplied
+/// shell tag (`"powershell"`/`"pwsh"`/`"wsl"`/`"cmd"`, or absent). A recognised
+/// tag is mapped to its program via the OS-agnostic [`shell::resolve_windows_shell`]
+/// decision layer (so Local WSL → `wsl.exe`, Local PowerShell → `powershell.exe`,
+/// etc.); an absent/unknown tag falls back to [`default_shell`] (the host default).
+/// Kept thin and pure-ish (only reads `%COMSPEC%`) so the mapping is unit-tested in
+/// `shell.rs`; the live spawn is the on-device gate.
+pub fn local_shell_program(shell: Option<&str>) -> String {
+    match shell::parse_shell_kind(shell) {
+        Some(kind) => {
+            let comspec = std::env::var("COMSPEC").ok();
+            shell::resolve_windows_shell(Some(kind), shell::exe_on_path, comspec.as_deref()).program
+        }
+        None => default_shell(),
+    }
+}

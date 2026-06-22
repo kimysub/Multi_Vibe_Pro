@@ -216,12 +216,49 @@ body {
   color: #ef4444;
 }
 
-/* New connection form */
-.new-connection-details > summary {
-  cursor: pointer;
-  list-style: revert;
+/* ── Top "+ New" creation flow ───────────────────────────────────────────── */
+.new-button {
+  flex: none;
+  font-weight: 600;
 }
 
+.create-flow {
+  border: 1px solid #3b3b3b;
+  border-radius: 6px;
+  padding: 10px;
+  background-color: #141414;
+}
+
+.type-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.type-choice {
+  text-align: left;
+}
+
+.create-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.create-cancel {
+  border: none;
+  background: transparent;
+  color: #8a8a8a;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.create-cancel:hover {
+  color: #e6e6e6;
+}
+
+/* New connection form */
 .connection-form {
   display: flex;
   flex-direction: column;
