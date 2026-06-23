@@ -2,6 +2,20 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-24 — Fix: ToDo drop did nothing on the real Windows app (Tauri swallowed HTML5 drag-drop)
+- **Symptom (on-device)**: dragging a ToDo started fine (grab cursor) but dropping it on a pane never pasted.
+- **Root cause**: Tauri registers a native OS drag-drop handler on the WebView2 window by default
+  (`app.windows[].dragDropEnabled` defaults to `true`), which intercepts/swallows the webview's HTML5
+  `dragover`/`drop` events — so our page-level drop listener never fired. Confirmed against the Tauri 2 docs:
+  *"Disabling [dragDropEnabled] is required to use HTML5 drag and drop on the frontend on Windows."*
+- **Fix**: set `"dragDropEnabled": false` on the window in `src-tauri/tauri.conf.json`. Safe here — the app
+  has zero `tauri://drag-drop` / native file-drop listeners (grep-verified), so nothing else depended on it.
+  No frontend code change needed (the capture-phase drop handlers were already correct; they just never
+  received events).
+- **Verification**: `tauri.conf.json` is well-formed and `dragDropEnabled` is a valid Tauri-2 key — validated
+  at compile time via `tauri::generate_context!()` (cargo build green, schema would reject an unknown key).
+  Live drop behavior is the on-device Windows retest.
+
 ## 2026-06-23 — Feature: drag a ToDo from the sidebar onto a pane (type-only) + a badge showing what was dropped
 - **What · why**: ToDos could only be checked/deleted; there was no way to push one into a terminal. Now each
   sidebar ToDo row is draggable onto a pane, which types the ToDo's text at that pane's prompt and shows a small
