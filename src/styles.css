@@ -496,6 +496,18 @@ body {
   height: 100% !important;
 }
 
+/* Reserve a few px of clearance at the bottom of the terminal element. The
+   FitAddon subtracts the `.xterm` element's vertical padding from the available
+   height, so `rows = floor((paneContentHeight - 4) / cellHeight)` — the last row
+   always has clearance and is never on the clip boundary. This kills the
+   half-clipped bottom row seen at fractional device-pixel ratios (Windows /
+   WebView2). The padding MUST be on `.xterm` (not `.pane`, whose content height
+   FitAddon reads — so `.pane` padding would not change the row count). */
+.pane .xterm {
+  box-sizing: border-box;
+  padding-bottom: 4px;
+}
+
 /* Draggable divider between a split's children. */
 .divider {
   position: absolute;

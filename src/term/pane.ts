@@ -124,28 +124,37 @@ export class Pane {
     this.term.loadAddon(this.fit);
     this.term.open(container);
 
-    // GPU rendering with a graceful DOM fallback (plan W0 AC2).
+    // GPU rendering with a graceful DOM fallback (plan W0 AC2). On a GPU-context
+    // loss we permanently switch to the DOM renderer (recoverFromWebglLoss).
     try {
       const webgl = new WebglAddon();
-      webgl.onContextLoss(() => {
-        // WebView2 can lose the GPU context under a heavy full-viewport redraw
-        // (e.g. scrolling to the bottom of the screen). The addon waits 3s for a
-        // restore, then fires this. `dispose()` reinstalls the built-in DOM
-        // renderer but does NOT repaint, so the canvas stays a dead-black surface
-        // until something writes — force a repaint here. Do NOT re-acquire WebGL:
-        // the same GPU pressure re-loses it immediately (VS Code precedent), so
-        // this pane stays on the DOM renderer for the rest of its life.
-        console.warn(`[pane ${this.sessionId}] WebGL context lost; falling back to DOM renderer`);
-        this.webglLost = true;
-        this.webgl = null;
-        webgl.dispose(); // swaps in the DOM renderer + handleResize
-        this.refit(); // re-fit to the current container (repaints if sized)
-        // Explicit repaint fallback: refit() short-circuits when the container is
-        // 0-size, so this guarantees the rows are marked dirty → painted even then.
-        this.term.refresh(0, this.term.rows - 1);
-      });
+      // The addon's onContextLoss is gated 3s behind a restore timeout, so it is
+      // too slow for the user-visible INSTANT black on a bottom-of-screen redraw.
+      // Hook it as the fallback path; the raw `webglcontextlost` listener below is
+      // the instant path. Both funnel through one idempotent recovery.
+      webgl.onContextLoss(() => this.recoverFromWebglLoss("addon onContextLoss (3s)"));
       this.term.loadAddon(webgl);
       this.webgl = webgl;
+      // INSTANT recovery: the GPU surface blanks the moment `webglcontextlost`
+      // fires (the addon only reacts 3s later). Recover on the raw canvas event so
+      // a redraw that loses the context doesn't leave a frozen black pane. Attach
+      // one frame later (the WebGL canvas exists after the first paint) and defer
+      // the recovery another frame so we never dispose the addon mid-event-dispatch.
+      requestAnimationFrame(() => {
+        if (this.closed) return;
+        this.container
+          .querySelectorAll<HTMLCanvasElement>(".xterm-screen canvas")
+          .forEach((canvas) =>
+            canvas.addEventListener(
+              "webglcontextlost",
+              () =>
+                requestAnimationFrame(() =>
+                  this.recoverFromWebglLoss("raw webglcontextlost (instant)"),
+                ),
+              { passive: true },
+            ),
+          );
+      });
     } catch (err) {
       console.warn("WebGL renderer unavailable; falling back to DOM:", err);
     }
@@ -198,6 +207,28 @@ export class Pane {
     if (this.webgl && !this.webglLost) {
       this.webgl.clearTextureAtlas();
     }
+    this.term.refresh(0, this.term.rows - 1);
+  }
+
+  /** Recover from a WebGL GPU-context loss EXACTLY ONCE — whichever of the raw
+   *  `webglcontextlost` event (instant) or the addon's onContextLoss (~3s later)
+   *  fires first. Dispose the addon so xterm reinstalls the built-in DOM renderer,
+   *  then force a repaint so the live buffer paints instead of a dead-black canvas.
+   *  We do NOT re-acquire WebGL: the same GPU pressure re-loses it (VS Code
+   *  precedent), so the pane stays on the DOM renderer. `label` distinguishes the
+   *  triggering path in the log so an on-device report is unambiguous. */
+  private recoverFromWebglLoss(label: string): void {
+    // Idempotent: the raw event fires first, onContextLoss ~3s later. The `closed`
+    // check also short-circuits if the pane was disposed between the loss event and
+    // this deferred (rAF) call, so we never refit/refresh a disposed terminal.
+    if (this.closed || this.webglLost) return;
+    this.webglLost = true;
+    console.warn(`[pane ${this.sessionId}] WebGL lost (${label}); switching to DOM renderer`);
+    const addon = this.webgl;
+    this.webgl = null;
+    addon?.dispose(); // reinstalls the DOM renderer + clears the addon's 3s timer; idempotent
+    this.refit(); // re-fit + repaint (repaintAfterFit skips clearTextureAtlas now webgl is null)
+    // Fallback repaint in case refit() short-circuits on a 0-size container.
     this.term.refresh(0, this.term.rows - 1);
   }
 
@@ -384,6 +415,7 @@ export class Pane {
 
   /** Tear down xterm + observer + backend session (on pane close). */
   dispose(): void {
+    this.closed = true; // unify the inactive flag so any deferred refit/recover no-ops
     this.observer.disconnect();
     if (this.backendId !== null) {
       void invoke("close", { id: this.backendId });

@@ -2,6 +2,37 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-23 — Fix: bottom-row clip clearance + INSTANT WebGL-loss recovery (raw webglcontextlost)
+- **Follow-up to the prior WebGL fix**: the user reported the bottom row was ~half CLIPPED, and that at the
+  bottom row the INSTANT they press SPACE the screen freezes + goes black — i.e. the prior fix (which hooked
+  only the addon's `onContextLoss`) didn't fully solve it. An architect reading the installed
+  `@xterm/addon-webgl@0.19` confirmed `onContextLoss` fires **3 seconds** after the raw `webglcontextlost`
+  canvas event — so an *instant* black bypasses it; the app never listened to the raw event. The architect
+  also DISPROVED the naive clip-overflow theory (FitAddon floors rows, xterm floors device.cell.height → a
+  fitted grid can't overflow); the clip is a Windows-only DPR/measurement artifact.
+- **C1 — bottom clearance** (`src/styles.css`): `.pane .xterm { box-sizing: border-box; padding-bottom: 4px }`.
+  FitAddon subtracts the `.xterm` ELEMENT's vertical padding from the available height, so
+  `rows = floor((paneContentHeight - 4)/cellHeight)` → the last row always has ≥4px clearance and is never on
+  the `overflow:hidden` clip boundary. (Padding MUST be on `.xterm`, not `.pane` — FitAddon reads `.pane`'s
+  height, so `.pane` padding wouldn't change the row count.)
+- **C2 — instant WebGL recovery** (`src/term/pane.ts`): a single idempotent `recoverFromWebglLoss(label)`
+  (guard `if (this.closed || this.webglLost) return`) disposes the addon → xterm reinstalls the DOM renderer
+  → refit + refresh. BOTH the addon `onContextLoss` (3s fallback) AND a NEW raw `webglcontextlost` canvas
+  listener (attached one frame after open, recovery deferred another frame to avoid mid-event disposal) funnel
+  through it — whichever fires FIRST (the raw event, instantly) recovers, closing the 3s gap. The `label`
+  ('raw …' vs 'addon onContextLoss (3s)') is logged so the next on-device report is unambiguous. No re-acquire
+  (permanent DOM renderer after a loss); texture-atlas guard + view-identity rule untouched.
+- **Architect THOROUGH review: APPROVED** (no P0/P1; dispose-exactly-once verified; the refresh-after-dispose
+  path traced safe against xterm 6.0.0 internals). Deslop applied the architect's P2: made the post-dispose
+  safety EXPLICIT — `dispose()` now sets `this.closed = true` (it didn't before; `closed` was only a
+  session-state flag) so the deferred `recoverFromWebglLoss`/`refit` reliably no-op after disposal instead of
+  relying on undocumented xterm internals.
+- **Gates**: `npx tsc --noEmit` 0 · `npm run build` green · `npm run test:unit` 55/0 · cargo unaffected ·
+  Playwright smoke (app + pane render intact, no breakage). The actual clip-removal + instant-black recovery
+  is the ON-DEVICE gate (WebView2, fractional DPR). If it recurs, the user should report which `console.warn`
+  label fires in WebView2 devtools — 'raw webglcontextlost' confirms the GPU path (now recovered instantly);
+  no label would point to a non-WebGL cause (render exception / compositor) for the next iteration.
+
 ## 2026-06-23 — Fix: terminal goes black + frozen when output reaches the bottom (WebGL context-loss repaint)
 - **Symptom (Windows/WebView2)**: working down to the very bottom of the screen made the pane go
   pitch-black (#000, not the #1e1e1e terminal bg) and feel frozen. Root cause (tracer reading the actual
