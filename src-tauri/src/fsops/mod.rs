@@ -164,6 +164,22 @@ pub fn cap_lossy(bytes: &[u8], cap: usize) -> String {
     String::from_utf8_lossy(&bytes[..end]).replace('\r', "")
 }
 
+/// Suppresses the console window Windows would otherwise flash for a child
+/// console program. The Tauri app runs in the GUI subsystem, so spawning a
+/// console-subsystem child (`git.exe` / `wsl.exe`) makes Windows allocate a fresh
+/// console for it — the user sees a window blink open/closed on EVERY Files/Git
+/// action. The `CREATE_NO_WINDOW` (0x08000000) creation flag stops that. No-op off
+/// Windows, where there is no such console-allocation behavior.
+#[cfg(windows)]
+pub fn suppress_console(cmd: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+pub fn suppress_console(_cmd: &mut std::process::Command) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

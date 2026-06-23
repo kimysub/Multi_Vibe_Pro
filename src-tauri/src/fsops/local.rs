@@ -51,8 +51,10 @@ pub fn read_file(path: &str, cwd: &str, cap: usize) -> anyhow::Result<String> {
 /// the SSH path's folded `2>&1`). Returns `Ok` even on a non-zero exit — only a
 /// spawn failure (git not installed / not on PATH) is an `Err`.
 pub fn git(args: &[String], cap: usize) -> anyhow::Result<String> {
-    let output = Command::new("git")
-        .args(args)
+    let mut cmd = Command::new("git");
+    cmd.args(args);
+    super::suppress_console(&mut cmd); // no console flash on Windows
+    let output = cmd
         .output()
         .map_err(|e| anyhow::anyhow!("git not found on PATH ({e})"))?;
     let mut merged = output.stdout;

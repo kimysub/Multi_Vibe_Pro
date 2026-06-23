@@ -53,9 +53,10 @@ fn run(argv: &[String]) -> anyhow::Result<String> {
 }
 
 fn run_capped(argv: &[String], cap: usize) -> anyhow::Result<String> {
-    let output = Command::new("wsl.exe")
-        .arg("--")
-        .args(argv)
+    let mut cmd = Command::new("wsl.exe");
+    cmd.arg("--").args(argv);
+    super::suppress_console(&mut cmd); // no console flash on Windows
+    let output = cmd
         .output()
         .map_err(|e| anyhow::anyhow!("wsl.exe not available ({e})"))?;
     let mut merged = output.stdout;
