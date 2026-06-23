@@ -560,6 +560,12 @@ export class Workstation {
         outgoing.layout = this.layout;
         outgoing.focusedId = this.router.focusedSessionId;
         outgoing.zoomedId = this.zoomedId;
+        // Resync leafIds from the LIVE layout: it drifts whenever the user splits
+        // or opens a pane while this project is active (only the incoming project's
+        // leafIds is recomputed in step 5). Without this, the hide loop below misses
+        // those split-added panes → they stay display:block and OVERLAP the next
+        // project. (Also keeps deleteProject's teardown from leaking them.)
+        outgoing.leafIds = new Set(leaves(this.layout));
       }
       this.persistNow();
 

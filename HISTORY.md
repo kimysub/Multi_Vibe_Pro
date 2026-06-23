@@ -2,6 +2,34 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-23 — Fix: project-switch pane overlap (stale arrangement.leafIds not resynced on switch-away)
+- **Symptom**: switching projects garbled the screen — the PREVIOUS project's panes overlapped the new
+  project's. **Root cause (empirically confirmed via Playwright before+after)**: in `src/workstation.ts`
+  `switchToProject` step 2, the outgoing arrangement was snapshotted (`layout`/`focusedId`/`zoomedId`) but its
+  cached `leafIds` was NOT resynced. `leafIds` is only recomputed for the INCOMING project (step 5) / at
+  creation — never for a project while it's active. So when the user split / opened a pane (mutating
+  `this.layout` but not the cached `leafIds`), the step-3 hide loop (`for id of outgoing.leafIds →
+  display:none`) iterated the STALE set and missed the split-added panes; `relayout()` only ever shows the
+  ACTIVE layout's tiles (never hides foreign leaves), so the missed panes stayed `display:block` and overlapped.
+- **Fix** (1 statement): in step 2, after `outgoing.layout = this.layout`, add
+  `outgoing.leafIds = new Set(leaves(this.layout))` so the hide loop covers ALL of the outgoing project's
+  current leaves. View-identity preserved (hide via display:none, never dispose/recreate on switch). This also
+  closes a latent `deleteProject` leak (it disposes `arr.leafIds`, which previously missed split-added panes).
+- **Empirical proof (Playwright, off-device — this is a DOM/layout bug, reproducible in the browser)**: default
+  'Local' → Split | + Split — (3 panes) → create+switch new project → BEFORE: 4 `.pane` divs, **3 visible**
+  (overlap); AFTER: **1 visible** (only the new pane), the 3 'Local' panes all `display:none`. Round-trip:
+  back to 'Local' → 3 panes re-shown (same live panes, no reconnect).
+- **Architect THOROUGH review: APPROVED** (no P0/P1; resync correctly placed while `this.layout` is still the
+  outgoing tree; provably sufficient — no remaining stale-`leafIds` read; zoom/re-click/mount/view-identity all
+  verified). Deslop: file already clean (no edits).
+- **Follow-up (deferred P2, tracked)**: `leafIds` is a redundant cache of `leaves(layout)` and was the source
+  of this bug class. A future change could delete the field and derive `leaves(arr.layout)` on demand at the 2
+  read sites (hide loop + deleteProject) to make the stale-cache failure mode structurally impossible — left as
+  a separate reviewed change (the architect rejected the relayout-authoritative alternative as hot-path
+  over-engineering).
+- **Gates**: `npx tsc --noEmit` 0 · `npm run build` green · `npm run test:unit` 55/0 · cargo unaffected ·
+  Playwright repro 3→1 + round-trip 1→3. (Live PTY/SSH survival across A→B→A is the on-device gate.)
+
 ## 2026-06-23 — Fix: bottom-row clip clearance + INSTANT WebGL-loss recovery (raw webglcontextlost)
 - **Follow-up to the prior WebGL fix**: the user reported the bottom row was ~half CLIPPED, and that at the
   bottom row the INSTANT they press SPACE the screen freezes + goes black — i.e. the prior fix (which hooked
