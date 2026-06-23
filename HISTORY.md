@@ -2,6 +2,28 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-23 — Feature: drag a ToDo from the sidebar onto a pane (type-only) + a badge showing what was dropped
+- **What · why**: ToDos could only be checked/deleted; there was no way to push one into a terminal. Now each
+  sidebar ToDo row is draggable onto a pane, which types the ToDo's text at that pane's prompt and shows a small
+  overlay naming it.
+- **How**:
+  - New pure `src/ui/todoDrag.ts` — `TODO_DND_MIME` + `encodeTodoDrag`/`parseTodoDrag` (custom MIME with a
+    `text/plain` fallback, never throws) + `insertTextForTodo` (collapses newlines → guarantees the inserted
+    text has NO `\n`, so a dropped ToDo is **typed, never executed** — the chosen type-only behavior).
+  - `src/ui/sidebar.ts` `renderTodos`: `li.todo-row` is `draggable`; `dragstart` sets the custom MIME (`{id,text}`)
+    + `text/plain`. Checkbox/delete clicks unaffected.
+  - `src/term/pane.ts`: `insertText(text):boolean` (writes UTF-8 of `insertTextForTodo`, no newline; returns
+    false when there is no live backend) + `flashDropped(text,sent)` (auto-fading `.pane-drop-badge` overlay,
+    timer reset per drop, cleared in `dispose`).
+  - `src/workstation.ts` `adoptPane`: capture-phase `dragenter/dragover/dragleave/drop` on the leaf `.pane` div.
+    Drop targets THIS pane (closure-bound, not the focused one), then `pane.insertText` + `pane.flashDropped` +
+    `router.focus`. Capture phase + `preventDefault` stops xterm's hidden `<textarea>` from swallowing the drop.
+  - `src/styles.css`: `.todo-row` grab cursor, `.pane.drag-over` outline, `.pane-drop-badge` overlay.
+- **Decision**: type-only (no auto-Enter) so a dropped ToDo can never auto-run a destructive command.
+- **Verification (off-device)**: 7 new `tests/todoDrag.test.ts` (round-trip, malformed/fallback, no-newline) —
+  **npm 70 tests / 0 failed**; `tsc` + `vite build` clean. DnD/badge/highlight are browser-verifiable
+  (`npm run dev`); "typed text reaches a live session" is the Windows on-device gate.
+
 ## 2026-06-23 — Feature: Files & Git panel now works on PowerShell, WSL, and SSH (was SSH-only; file listing was missing)
 - **Symptom**: the right "Files & Git" panel did nothing for PowerShell/WSL panes, and there was no
   directory/file listing anywhere. **Root cause**: the panel was built SSH-only — `src/main.ts`

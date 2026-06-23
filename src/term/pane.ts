@@ -17,6 +17,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { isTauriAvailable } from "../ipc";
+import { insertTextForTodo } from "../ui/todoDrag";
 
 /** Mirrors the Rust `SessionEvent` (serde tag = "kind", content = "data"). */
 type SessionEvent =
@@ -96,6 +97,9 @@ export class Pane {
   private fontSize: number = FONT_DEFAULT;
   private closed = false;
   private reconnectBanner: HTMLElement | null = null;
+  /** Auto-fading overlay naming the last ToDo dropped on this pane (+ its timer). */
+  private dropBadge: HTMLElement | null = null;
+  private dropBadgeTimer: number | null = null;
   /** The GPU renderer addon (null after a context loss → permanent DOM renderer,
    *  or if WebGL was unavailable at startup). Used to guard `clearTextureAtlas`. */
   private webgl: WebglAddon | null = null;
@@ -294,6 +298,41 @@ export class Pane {
     this.writeBytes(bytes);
   }
 
+  /** Type `text` into the live session at the prompt WITHOUT a trailing newline —
+   *  a dropped ToDo is inserted, never auto-run (the chosen type-only behavior).
+   *  Returns false when there is no live backend yet (closed / still spawning), so
+   *  the caller can show a "not ready" hint instead of implying success. */
+  insertText(text: string): boolean {
+    if (this.backendId === null) return false;
+    this.writeBytes(new TextEncoder().encode(insertTextForTodo(text)));
+    return true;
+  }
+
+  /** Flash a small overlay badge naming the ToDo just dropped on this pane; it
+   *  auto-fades after ~3s (the timer resets on each drop). `sent === false` (no
+   *  live session) shows a "pane not ready" hint instead of the text. */
+  flashDropped(text: string, sent: boolean): void {
+    if (this.dropBadgeTimer !== null) {
+      window.clearTimeout(this.dropBadgeTimer);
+      this.dropBadgeTimer = null;
+    }
+    if (!this.dropBadge) {
+      this.dropBadge = document.createElement("div");
+      this.dropBadge.className = "pane-drop-badge";
+      this.container.appendChild(this.dropBadge);
+    }
+    this.dropBadge.textContent = sent ? `▸ ${text}` : "Pane not ready";
+    this.dropBadge.classList.toggle("not-ready", !sent);
+    this.dropBadge.classList.add("visible");
+    // Fade out by toggling `.visible` only — the node is DELIBERATELY kept in the
+    // DOM (opacity:0, pointer-events:none) so the next drop reuses it; don't "tidy"
+    // it by removing the element.
+    this.dropBadgeTimer = window.setTimeout(() => {
+      this.dropBadge?.classList.remove("visible");
+      this.dropBadgeTimer = null;
+    }, 3000);
+  }
+
   private handleEvent(msg: SessionEvent): void {
     if (msg.kind === "output") {
       this.term.write(base64ToBytes(msg.data));
@@ -422,6 +461,10 @@ export class Pane {
       this.backendId = null;
     }
     this.clearReconnectBanner();
+    if (this.dropBadgeTimer !== null) {
+      window.clearTimeout(this.dropBadgeTimer);
+      this.dropBadgeTimer = null;
+    }
     // Dispose the GPU addon before the terminal (null after a context loss, so
     // this is a no-op then — no double-dispose).
     this.webgl?.dispose();

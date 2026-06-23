@@ -489,6 +489,53 @@ body {
   color: #fff;
 }
 
+/* ── ToDo drag & drop onto a pane ──────────────────────────────────────────── */
+/* Sidebar ToDo rows are draggable onto a pane. */
+.todo-row {
+  cursor: grab;
+}
+
+.todo-row:active {
+  cursor: grabbing;
+}
+
+/* A ToDo drag is hovering this pane — highlight the drop target. */
+.pane.drag-over {
+  outline: 2px solid #3b82f6;
+  outline-offset: -2px;
+}
+
+/* Auto-fading overlay naming the ToDo just dropped on this pane (top-left, mirrors
+   .pane-close on the right). pointer-events:none so it never blocks the terminal. */
+.pane-drop-badge {
+  position: absolute;
+  top: 6px;
+  left: 10px;
+  max-width: calc(100% - 44px);
+  z-index: 15;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background-color: rgba(59, 130, 246, 0.9);
+  color: #fff;
+  font-family: system-ui, sans-serif;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.pane-drop-badge.visible {
+  opacity: 1;
+}
+
+.pane-drop-badge.not-ready {
+  background-color: rgba(120, 120, 120, 0.9);
+}
+
 /* xterm fills its leaf pane. */
 .pane .xterm,
 .pane .xterm-viewport,

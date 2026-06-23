@@ -33,6 +33,7 @@ import {
 import { Pane, SpawnConfig, FONT_MIN, FONT_MAX, FONT_DEFAULT } from "./term/pane";
 import { PaneRouter } from "./router";
 import { installShortcuts, ChordAction } from "./shortcuts";
+import { TODO_DND_MIME, parseTodoDrag } from "./ui/todoDrag";
 import { loadCatalog, Catalog, Project } from "./ipc";
 import { freshLocalProject } from "./ui/projectMutations";
 
@@ -175,6 +176,46 @@ export class Workstation {
       this.closePaneById(sessionId, { confirm: false });
     });
     el.appendChild(closeBtn);
+
+    // Drag & drop a ToDo from the sidebar onto THIS pane: type its text at the
+    // prompt (no Enter) and flash a badge naming it. The handlers are bound in
+    // this closure, so the drop always targets the pane it landed on — NOT the
+    // focused pane. Capture phase + preventDefault stops xterm's hidden <textarea>
+    // from swallowing the drop with the browser's default "insert dropped text".
+    const isTodoDrag = (e: DragEvent): boolean =>
+      !!e.dataTransfer && e.dataTransfer.types.includes(TODO_DND_MIME);
+    const onDragOver = (e: DragEvent): void => {
+      if (!isTodoDrag(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      el.classList.add("drag-over");
+    };
+    el.addEventListener("dragenter", onDragOver, true);
+    el.addEventListener("dragover", onDragOver, true);
+    el.addEventListener(
+      "dragleave",
+      (e) => {
+        // Only clear when the pointer actually leaves the pane (not when crossing
+        // between the pane's children, e.g. the xterm canvas/textarea).
+        if (!el.contains(e.relatedTarget as Node | null)) el.classList.remove("drag-over");
+      },
+      true,
+    );
+    el.addEventListener(
+      "drop",
+      (e) => {
+        if (!isTodoDrag(e)) return;
+        e.preventDefault();
+        el.classList.remove("drag-over");
+        const dt = e.dataTransfer;
+        const todo = dt ? parseTodoDrag((m) => dt.getData(m)) : null;
+        if (!todo) return;
+        const sent = pane.insertText(todo.text);
+        pane.flashDropped(todo.text, sent);
+        this.router.focus(sessionId);
+      },
+      true,
+    );
 
     this.router.register(sessionId, {
       title: "Session",

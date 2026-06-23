@@ -27,6 +27,7 @@ import {
   deleteTodo,
   projectTodos,
 } from "./catalogStore";
+import { TODO_DND_MIME, encodeTodoDrag } from "./todoDrag";
 
 /** What the sidebar needs from the Workstation to switch projects (F1). */
 export interface SidebarWorkstation {
@@ -577,6 +578,18 @@ export class Sidebar {
       for (const todo of todos) {
         const item = el("li", "todo-row");
         if (todo.done) item.classList.add("done");
+        // Draggable onto a terminal pane (the pane's drop handler types the text).
+        // The custom MIME carries {id,text}; text/plain is a graceful fallback.
+        item.draggable = true;
+        item.addEventListener("dragstart", (e) => {
+          if (!e.dataTransfer) return;
+          e.dataTransfer.setData(
+            TODO_DND_MIME,
+            encodeTodoDrag({ id: todo.id, text: todo.text }),
+          );
+          e.dataTransfer.setData("text/plain", todo.text);
+          e.dataTransfer.effectAllowed = "copy";
+        });
         const checkbox = el("input", "todo-checkbox");
         checkbox.type = "checkbox";
         checkbox.checked = todo.done;
