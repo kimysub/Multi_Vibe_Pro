@@ -16,8 +16,8 @@ are reimplemented; only pure value-logic ports near 1:1.
 Tauri 2 (Rust core + WebView2 frontend). The Rust core owns SSH (`russh`), the
 local PTY (`portable-pty` → ConPTY), transparent-tmux persistence, host-key
 trust, the pane-layout tree, and a local JSON catalog. The xterm.js frontend
-owns rendering, IME, pane tiling, and keyboard chords. No cross-device sync, no
-Secure-Enclave/TPM, no file/git panel in v1.
+owns rendering, IME, pane tiling, keyboard chords, and the Files & Git panel. No
+cross-device sync, no Secure-Enclave/TPM in v1.
 
 ## 3. The transport seam (`session`)
 
@@ -64,7 +64,8 @@ boundary).
 | `catalog` | local JSON catalog (replaces SwiftData) | minimal |
 | `model::{project,session_config}` | catalog records | minimal |
 | `ssh` | russh `handler` (TOFU `check_server_key`) + `auth` ladder + `connection` (keepalive); in-process test fixture | **W1 done; pool/signer W3** |
-| `remote` | one-shot exec + SFTP provisioner | stub (W6) |
+| `remote` | one-shot exec + SFTP provisioner; SSH arm of the Files & Git panel | works |
+| `fsops` | cross-platform Files & Git ops: pure argv/`ls -Ap1` parser/entry-sort + `local` (`std::fs`/`Command`) + `wsl` (`wsl.exe --`) runtime adapters | **pure tested; runtime = on-device gate** |
 | `secrets` | `key_store` OpenSSH key import (done); OS credential vault | **key import done; vault stub (W1)** |
 
 ## 5. Key decisions (see the plan's ADR for the full reasoning)
@@ -88,5 +89,22 @@ Ported (pure value-logic + tests): `PaneLayout` tree, tmux command builders +
 slug, host-key TOFU. Reimplemented: the SSH transport (libssh2 → russh), local
 PTY (forkpty → portable-pty), secret storage (Keychain → keyring/Cred Manager),
 the entire UI (SwiftUI/SwiftTerm → xterm.js + DOM), persistence (SwiftData →
-JSON). Dropped from v1: CloudKit sync, the git/file panel, external-display
-scenes.
+JSON). The git/file panel is reimplemented cross-platform (CodeMirror + a
+transport-agnostic `FileTarget`: `std::fs`/`Command` for native, `wsl.exe --`
+for WSL, `remote::{git,command_runner,file_transfer}` for SSH). Dropped from v1:
+CloudKit sync, external-display scenes.
+
+## 7. The Files & Git panel (`fsops` + `filepanel`)
+
+The right panel works for the focused pane on every transport. A `FileTarget`
+union (`commands::FileTarget` ≙ TS `filepanel/target.ts`) selects the runtime:
+`Local{cwd}` (native PowerShell/pwsh/cmd), `Wsl{cwd}` (default distro), or
+`Ssh{ssh,cwd}` (remote). Four commands dispatch on it — `fs_list_dir`,
+`fs_read_file`, `vcs_git_status`, `vcs_git_diff`. Git uses `git -C <cwd> …`
+everywhere (the one invocation that works as bare argv on Windows AND in a POSIX
+shell); native/WSL run it via argv (no shell → injection-safe), SSH keeps the
+pure-tested `remote::git` shell strings. The Files tab is an in-panel directory
+browser seeded at the pane's launch dir (no OSC 7 / no shell-prompt injection);
+it owns its own navigation and does not follow `cd` typed in the terminal. The
+pure layer (argv builders, the `ls -Ap1` parser, entry ordering, path helpers) is
+unit-tested; the live `Command`/`wsl.exe`/SSH exec is the on-device gate (§4.12).

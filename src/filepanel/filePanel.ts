@@ -1,50 +1,53 @@
-// The RIGHT-side file + git viewer panel (plan W9-4). Fills `<aside #file-panel>`.
+// The RIGHT-side file + git viewer panel. Fills `<aside #file-panel>`.
 //
-// For the FOCUSED pane, when it is an ssh session, the panel shows three views
-// of the remote repo at the project's working dir:
+// For the FOCUSED pane (local PowerShell/cmd, WSL, or SSH) the panel shows four
+// views of the working dir, all driven by a transport-agnostic `FileTarget`:
+//   • Files  — an in-panel directory browser seeded at the pane's launch dir;
+//              click a folder to descend, a file to open it (no shell config,
+//              works identically on every transport)
 //   • Status — parsed `git status` (branch + ahead/behind + clickable changed files)
 //   • Diff   — `git diff` (whole tree, or scoped to a file clicked in Status),
 //              rendered read-only in CodeMirror 6 with +/−/@@ line decorations
-//   • File   — a path input + read-only CodeMirror viewer with syntax highlight,
-//              fed by `read_remote_file`
-// A local pane (no ssh) or no focus shows a disabled empty state — never a crash.
+//   • File   — a path input + read-only CodeMirror viewer with syntax highlight
+// No focused pane shows a disabled empty state — never a crash.
 //
 // FOCUS TRACKING: the panel subscribes to the PaneRouter's focus changes and, on
-// each change, asks a caller-supplied `resolveContext(sessionId)` for the active
-// ssh params + cwd (main.ts wires this from the focused pane's spawn config + the
-// project's root_directory). It does NOT touch the tiling — toggling visibility
-// only flips the `<aside hidden>` attribute, so panes keep their identity (no
-// reconnect), satisfying the single-flat-ForEach rule.
+// each change, asks a caller-supplied `resolveContext(sessionId)` for the focused
+// pane's FileTarget (main.ts maps the pane's kind/shell/cwd + project). Browsing
+// mutates the target's cwd locally; a focus change re-seeds it from the pane.
 //
 // GRACEFUL DEGRADATION: every backend call goes through ipc.ts wrappers that
 // short-circuit without the Tauri runtime, so `npm run dev` in a plain browser
 // renders the panel chrome + empty state with no errors.
 
 import type { PaneRouter } from "../router";
-import type { SshSpawnParams } from "../term/pane";
-import { gitStatus, gitDiff, readRemoteFile } from "../ipc";
+import { gitStatus, gitDiff, fsListDir, fsReadFile, type DirEntry } from "../ipc";
+import {
+  type FileTarget,
+  isPosixKind,
+  joinPath,
+  parentPath,
+  sameTarget,
+} from "./target";
 import { parseGitStatus, type GitStatus, type GitStatusEntry } from "./gitStatus";
 import { createReadOnlyEditor, createDiffEditor, type EditorHandle } from "./editor";
 
-/** The active ssh repo context for the focused pane (resolved by the caller). */
+/** The active repo context for the focused pane (resolved by the caller). */
 export interface FileContext {
-  ssh: SshSpawnParams;
-  /** Working dir to run git in / resolve the file path against. */
-  cwd: string;
+  target: FileTarget;
 }
 
 /** What the panel needs from its host to track the focused pane. */
 export interface FilePanelDeps {
   router: PaneRouter;
   /**
-   * Resolve the ssh context for a session id, or null when the pane is local /
-   * unknown / there is no focus. Wired by main.ts from the pane spawn config +
-   * the project root_directory.
+   * Resolve the FileTarget for a session id, or null when there is no focused
+   * pane. Wired by main.ts from the pane's spawn config + the project.
    */
   resolveContext: (sessionId: string | null) => FileContext | null;
 }
 
-type TabId = "status" | "diff" | "file";
+type TabId = "files" | "status" | "diff" | "file";
 
 /** Build an element with class + optional text (local helper, ≙ sidebar's `el`). */
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -68,6 +71,10 @@ export class FilePanel {
   private readonly emptyState: HTMLElement;
 
   // Per-tab content hosts.
+  private readonly filesView: HTMLElement;
+  private readonly filesPathLabel: HTMLElement;
+  private readonly filesUpButton: HTMLButtonElement;
+  private readonly filesList: HTMLElement;
   private readonly statusView: HTMLElement;
   private readonly diffView: HTMLElement;
   private readonly fileView: HTMLElement;
@@ -81,7 +88,7 @@ export class FilePanel {
   private diffEditor: EditorHandle | null = null;
   private fileEditor: EditorHandle | null = null;
 
-  private activeTab: TabId = "status";
+  private activeTab: TabId = "files";
   private context: FileContext | null = null;
   /** When set, the Diff tab scopes to this repo-relative path (else whole tree). */
   private diffScopePath: string | null = null;
@@ -106,14 +113,27 @@ export class FilePanel {
 
     this.tabBar = el("div", "file-panel-tabs");
     this.tabBar.append(
+      this.makeTab("files", "Files"),
       this.makeTab("status", "Status"),
       this.makeTab("diff", "Diff"),
       this.makeTab("file", "File"),
     );
 
+    this.filesView = el("div", "file-panel-view files-view");
     this.statusView = el("div", "file-panel-view status-view");
     this.diffView = el("div", "file-panel-view diff-view");
     this.fileView = el("div", "file-panel-view file-view");
+
+    // Files tab: a cwd breadcrumb row (path + Up) above the entry list.
+    const filesBar = el("div", "files-bar");
+    this.filesUpButton = el("button", "files-up", "↑");
+    this.filesUpButton.type = "button";
+    this.filesUpButton.title = "Parent directory";
+    this.filesUpButton.addEventListener("click", () => this.navigateUp());
+    this.filesPathLabel = el("div", "files-path");
+    filesBar.append(this.filesUpButton, this.filesPathLabel);
+    this.filesList = el("ul", "files-list");
+    this.filesView.append(filesBar, this.filesList);
 
     // Diff tab: a scope label (whole-tree vs one file) above the diff editor.
     this.diffScopeLabel = el("div", "diff-scope");
@@ -132,19 +152,19 @@ export class FilePanel {
     fileForm.addEventListener("submit", (e) => {
       e.preventDefault();
       const path = this.fileInput.value.trim();
-      if (path) void this.loadFile(path);
+      if (path) void this.loadFile(this.resolveAgainstCwd(path));
     });
     const fileEditorHost = el("div", "editor-host");
     this.fileView.append(fileForm, fileEditorHost);
     this.fileEditorHost = fileEditorHost;
 
     this.body = el("div", "file-panel-body");
-    this.body.append(this.statusView, this.diffView, this.fileView);
+    this.body.append(this.filesView, this.statusView, this.diffView, this.fileView);
 
     this.emptyState = el(
       "div",
       "file-panel-empty",
-      "Open an SSH session to browse files / git.",
+      "Focus a terminal pane to browse its files & git.",
     );
 
     this.root.replaceChildren(header, this.tabBar, this.body, this.emptyState);
@@ -167,17 +187,19 @@ export class FilePanel {
     for (const btn of Array.from(this.tabBar.children) as HTMLElement[]) {
       btn.classList.toggle("active", btn.dataset.tab === id);
     }
+    this.filesView.hidden = id !== "files";
     this.statusView.hidden = id !== "status";
     this.diffView.hidden = id !== "diff";
     this.fileView.hidden = id !== "file";
-    // Lazily load the diff when its tab is first shown for a context.
+    // Lazily load a tab's content the first time it is shown for a context.
+    if (id === "files" && this.context) void this.loadFiles();
     if (id === "diff" && this.context) void this.loadDiff();
   }
 
-  /** React to a focus change: re-resolve the ssh context and refresh the views. */
+  /** React to a focus change: re-resolve the target and refresh the views. */
   private onFocusChange(sessionId: string | null): void {
     const next = this.deps.resolveContext(sessionId);
-    // Same host+cwd → keep the current views (avoid a needless reload on a focus
+    // Same target → keep the current views (avoid a needless reload on a focus
     // bounce between two panes of the same session). The first event always
     // applies a state, even null→null, so the panel never shows raw chrome.
     if (this.initialized && sameContext(this.context, next)) return;
@@ -204,7 +226,86 @@ export class FilePanel {
   private refresh(): void {
     if (!this.context) return;
     void this.loadStatus();
+    if (this.activeTab === "files") void this.loadFiles();
     if (this.activeTab === "diff") void this.loadDiff();
+  }
+
+  /** Whether the active target uses POSIX (`/`) paths (wsl/ssh) vs Windows (`\`). */
+  private isPosix(): boolean {
+    return this.context ? isPosixKind(this.context.target.kind) : true;
+  }
+
+  /** Point the panel at a new cwd (browser navigation), reloading the Files
+   *  list. Status/Diff/File pick up the new cwd lazily when next shown. */
+  private setCwd(cwd: string): void {
+    if (!this.context) return;
+    this.context = { target: { ...this.context.target, cwd } };
+    this.diffScopePath = null;
+    void this.loadFiles();
+  }
+
+  // ── Files tab (directory browser) ───────────────────────────────────────────
+
+  private async loadFiles(): Promise<void> {
+    const ctx = this.context;
+    if (!ctx) return;
+    const seq = ++this.requestSeq;
+    this.filesPathLabel.textContent = ctx.target.cwd || "(home)";
+    this.filesPathLabel.title = ctx.target.cwd;
+    this.filesUpButton.disabled = parentPath(ctx.target.cwd, this.isPosix()) === null;
+    this.filesList.replaceChildren(el("li", "panel-message", "Loading…"));
+    try {
+      const entries = await fsListDir(ctx.target);
+      if (seq !== this.requestSeq) return;
+      if (entries === null) {
+        this.filesList.replaceChildren(el("li", "panel-message", "Files unavailable (no backend)."));
+        return;
+      }
+      this.renderFiles(entries);
+    } catch (err) {
+      if (seq !== this.requestSeq) return;
+      this.filesList.replaceChildren(el("li", "panel-message error", `list failed: ${String(err)}`));
+    }
+  }
+
+  private renderFiles(entries: DirEntry[]): void {
+    if (entries.length === 0) {
+      this.filesList.replaceChildren(el("li", "panel-message", "Empty directory."));
+      return;
+    }
+    this.filesList.replaceChildren();
+    for (const entry of entries) {
+      this.filesList.append(this.renderFileEntry(entry));
+    }
+  }
+
+  private renderFileEntry(entry: DirEntry): HTMLElement {
+    const item = el("li", `files-row ${entry.is_dir ? "is-dir" : "is-file"}`);
+    const glyph = el("span", "files-glyph", entry.is_dir ? "📁" : "📄");
+    const button = el("button", "files-entry-button", entry.name);
+    button.type = "button";
+    button.title = entry.is_dir ? `Open ${entry.name}/` : `View ${entry.name}`;
+    button.addEventListener("click", () => {
+      const ctx = this.context;
+      if (!ctx) return;
+      const full = joinPath(ctx.target.cwd, entry.name, this.isPosix());
+      if (entry.is_dir) {
+        this.setCwd(full);
+      } else {
+        this.fileInput.value = full;
+        this.selectTab("file");
+        void this.loadFile(full);
+      }
+    });
+    item.append(glyph, button);
+    return item;
+  }
+
+  private navigateUp(): void {
+    const ctx = this.context;
+    if (!ctx) return;
+    const parent = parentPath(ctx.target.cwd, this.isPosix());
+    if (parent !== null) this.setCwd(parent);
   }
 
   // ── Status tab ────────────────────────────────────────────────────────────
@@ -215,7 +316,7 @@ export class FilePanel {
     const seq = ++this.requestSeq;
     this.renderStatusMessage("Loading status…");
     try {
-      const raw = await gitStatus(ctx.ssh, ctx.cwd);
+      const raw = await gitStatus(ctx.target);
       if (seq !== this.requestSeq) return; // a newer request superseded us
       if (raw === null) {
         this.renderStatusMessage("Git unavailable (no backend).");
@@ -272,9 +373,10 @@ export class FilePanel {
     button.addEventListener("click", () => {
       if (entry.untracked) {
         // No committed blob to diff — jump to the File viewer instead.
-        this.fileInput.value = entry.path;
+        const full = this.resolveAgainstCwd(entry.path);
+        this.fileInput.value = full;
         this.selectTab("file");
-        void this.loadFile(entry.path);
+        void this.loadFile(full);
       } else {
         this.diffScopePath = entry.path;
         this.selectTab("diff"); // selectTab triggers loadDiff for the diff tab
@@ -295,7 +397,7 @@ export class FilePanel {
       : "Diff — working tree";
     this.setDiffMessage("Loading diff…");
     try {
-      const raw = await gitDiff(ctx.ssh, ctx.cwd, this.diffScopePath ?? undefined);
+      const raw = await gitDiff(ctx.target, this.diffScopePath ?? undefined);
       if (seq !== this.requestSeq) return;
       if (raw === null) {
         this.setDiffMessage("Git unavailable (no backend).");
@@ -336,16 +438,15 @@ export class FilePanel {
     const ctx = this.context;
     if (!ctx) return;
     const seq = ++this.requestSeq;
-    const resolved = resolvePath(ctx.cwd, path);
-    this.setFileMessage(`Loading ${resolved}…`);
+    this.setFileMessage(`Loading ${path}…`);
     try {
-      const content = await readRemoteFile(ctx.ssh, resolved);
+      const content = await fsReadFile(ctx.target, path);
       if (seq !== this.requestSeq) return;
       if (content === null) {
         this.setFileMessage("File read unavailable (no backend).");
         return;
       }
-      this.renderFile(resolved, content);
+      this.renderFile(path, content);
     } catch (err) {
       if (seq !== this.requestSeq) return;
       this.setFileMessage(`read failed: ${String(err)}`);
@@ -367,26 +468,26 @@ export class FilePanel {
     this.fileEditor?.destroy();
     this.fileEditor = null;
   }
+
+  /** Resolve a user-typed / repo-relative path against the current cwd, honoring
+   *  the target's path flavor. An absolute path is used verbatim. */
+  private resolveAgainstCwd(path: string): string {
+    const ctx = this.context;
+    if (!ctx) return path;
+    const posix = this.isPosix();
+    if (isAbsolute(path, posix)) return path;
+    return joinPath(ctx.target.cwd, path, posix);
+  }
 }
 
-/** True when two contexts target the same host+port+user+cwd (focus bounce). */
+/** True when two contexts target the same place (focus bounce). */
 function sameContext(a: FileContext | null, b: FileContext | null): boolean {
-  if (a === null || b === null) return a === b;
-  return (
-    a.cwd === b.cwd &&
-    a.ssh.host === b.ssh.host &&
-    (a.ssh.port ?? 22) === (b.ssh.port ?? 22) &&
-    a.ssh.username === b.ssh.username
-  );
+  return sameTarget(a?.target ?? null, b?.target ?? null);
 }
 
-/**
- * Resolve a user-typed path against the repo cwd. An absolute path (POSIX `/…`)
- * is used verbatim; anything else is joined onto cwd. Remote paths are POSIX, so
- * we join with `/` and don't normalize `..` (the remote shell/SFTP resolves it).
- */
-function resolvePath(cwd: string, path: string): string {
-  if (path.startsWith("/") || path.startsWith("~")) return path;
-  if (cwd === "") return path;
-  return cwd.endsWith("/") ? `${cwd}${path}` : `${cwd}/${path}`;
+/** Whether `path` is absolute for the target's path flavor. POSIX: `/…` or `~`;
+ *  Windows: `C:\…`, `\\…` (UNC), or a leading separator. */
+function isAbsolute(path: string, posix: boolean): boolean {
+  if (posix) return path.startsWith("/") || path.startsWith("~");
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\") || path.startsWith("/");
 }

@@ -28,9 +28,12 @@
 ## P2 — the workstation
 - [x] **W7** — multi-pane tiling (`layout/paneLayout.ts` mirror of the Rust algebra; one stable div per leaf), focus/zoom/close, Windows-safe chords (`Ctrl+Alt+arrows` focus, `Ctrl+Tab` cycle; reserved-collision guard for `Ctrl+[`/`]`/`\`), persisted catalog (`load/save_catalog`), reconnect banner. 20 TS tests + npm build green.
 - [ ] **W0 (revisit under real load)** — IPC flow control: drain-ack credit window + a 60-second sustained-flood test on WebView2; tune the batch cap.
+- [x] **W9 — Files & Git panel (cross-platform)** — generalized the (originally SSH-only) right panel to **PowerShell/pwsh/cmd, WSL, and SSH** via a `FileTarget` union + 4 unified commands (`fs_list_dir` / `fs_read_file` / `vcs_git_status` / `vcs_git_diff`). New `src-tauri/src/fsops/` (pure argv/`ls -Ap1` parser/entry-sort + `local` std::fs/`Command` + `wsl` `wsl.exe --` adapters); SSH arm reuses `remote/{git,command_runner,file_transfer}` unchanged. Added an in-panel **Files browser** (seeded at the pane launch dir, no shell injection) as the first tab. `git -C <cwd>` everywhere (no `cd &&`). 14 new Rust fsops tests + 8 TS `target.ts` path-helper tests (cargo 121 / npm 63 green; tsc + vite build clean).
+  - [ ] **W9 on-device (Windows, manual gate)** — verify LIVE pwsh/wsl/ssh runtime: per-transport pane shows Files list, Status, per-file Diff, and file content; navigation + Up; non-git dir message; browser graceful-degradation. (Runtime = on-device only, Architecture §4.12.)
 
 ## P3 — ship it
 - [ ] **W8** — packaging: NSIS installer, code-signing decision (Azure Trusted Signing vs SmartScreen warning), updater minisign keys; CSP; bundle D2Coding; **validate Hangul/CJK on a physical Windows machine** (on-device only).
 
 ## Later / out of v1
-- [ ] File viewer + git panel (Monaco). Cross-device sync (non-CloudKit). TPM-backed non-exportable keys (CNG/NCrypt via `auth::Signer`). Linux/macOS release builds.
+- [ ] Cross-device sync (non-CloudKit). TPM-backed non-exportable keys (CNG/NCrypt via `auth::Signer`). Linux/macOS release builds.
+- [ ] **Files & Git follow-ups** (out of the W9 cross-platform pass): per-pane WSL distro selection (currently the default distro, matching how panes spawn); file size/mtime in WSL/SSH listings (the `ls -Ap1` lister is names-only; native fills size); optional OSC 7 live-follow so the panel tracks `cd` typed in the terminal (deferred in favor of the in-panel browser); writable/editing (panel is read-only by design).

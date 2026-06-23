@@ -3,7 +3,7 @@ import "./styles.css";
 import { PaneRouter } from "./router";
 import { PaneLayout, leaves } from "./layout/paneLayout";
 import { Workstation, bootstrapCatalog } from "./workstation";
-import type { SpawnConfig } from "./term/pane";
+import type { SpawnConfig, SshSpawnParams } from "./term/pane";
 import { mountToolbar } from "./ui/toolbar";
 import { Sidebar } from "./ui/sidebar";
 import { CatalogStore, reconcileArrangementIntoProject } from "./ui/catalogStore";
@@ -107,22 +107,40 @@ async function boot(): Promise<void> {
   // it lazily (it only runs on a user split / "New pane", after this point).
   sidebar = new Sidebar(sidebarEl, store, workstation);
 
-  // The RIGHT file/git panel (W9-4) tracks the focused pane. resolveContext maps
-  // a focused session id → its ssh params + cwd: the cwd is the project whose
-  // host+username matches the pane's ssh config (root_directory), falling back to
-  // the bootstrapped project. A local pane / no focus resolves to null (empty
-  // state). The panel reads through the graceful ipc.ts wrappers, so it degrades
-  // to the empty state with no backend.
+  // The RIGHT file/git panel tracks the focused pane. resolveContext maps a
+  // focused session id → a FileTarget describing WHERE to run fs/git ops:
+  //   • ssh   → the matched project's working dir (root_directory), as before;
+  //   • wsl   → a local pane whose shell tag is "wsl" (Linux cwd);
+  //   • local → any other local pane (native PowerShell/pwsh/cmd cwd).
+  // It returns null only when there is no focused pane (empty state). cwd seeds the
+  // in-panel browser, which then navigates on its own. The panel reads through the
+  // graceful ipc.ts wrappers, so it still degrades to the empty state with no backend.
   const resolveContext = (sessionId: string | null): FileContext | null => {
     const pane = workstation.paneFor(sessionId);
-    const spawn = pane?.config;
-    if (!spawn || spawn.kind !== "ssh") return null;
-    const ssh = spawn.ssh;
-    const match = store.projects.find(
-      (p) => p.host === ssh.host && p.username === ssh.username,
-    );
-    const cwd = (match ?? store.selectedProject ?? project).root_directory ?? "";
-    return { ssh, cwd };
+    if (!pane) return null;
+    // pane.config carries kind plus (ssh) for ssh panes and (cwd/shell) for local
+    // panes at runtime (the sidebar spreads those extras into the spawn config).
+    const spawn = pane.config as {
+      kind?: "local" | "ssh";
+      cwd?: string;
+      shell?: string;
+      ssh?: SshSpawnParams;
+    };
+    if (spawn.kind === "ssh" && spawn.ssh) {
+      const ssh = spawn.ssh;
+      const match = store.projects.find(
+        (p) => p.host === ssh.host && p.username === ssh.username,
+      );
+      const base = match ?? store.selectedProject ?? project;
+      const cwd = base.root_directory || spawn.cwd || "";
+      return { target: { kind: "ssh", ssh, cwd } };
+    }
+    // Local pane: native or WSL, keyed by the shell tag.
+    const cwd = spawn.cwd || (store.selectedProject ?? project).root_directory || "";
+    if ((spawn.shell ?? "").toLowerCase() === "wsl") {
+      return { target: { kind: "wsl", cwd } };
+    }
+    return { target: { kind: "local", cwd } };
   };
   const filePanel = new FilePanel(filePanelEl, { router, resolveContext });
   void filePanel; // retained by the focus subscription; no further calls needed

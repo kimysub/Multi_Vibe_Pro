@@ -225,22 +225,41 @@ fn resolve_auth(auth: SshAuth) -> Result<AuthParams, String> {
     })
 }
 
-// The W9 git/file commands take NAMED args (ssh / cwd / path), NOT a single
-// wrapper struct: Tauri binds each invoke key to the command's PARAMETER name, so
-// the wire payload is `{ ssh, cwd[, path] }` (a lone struct arg would instead
-// require `{ params: {...} }`). `ssh` reuses the SshSpawnParams shape (its
-// spawn-only extras are `#[serde(default)]`, so the frontend sends a clean
-// `{ host, port, username, auth }`).
+// ── Files & Git panel commands (cross-platform: local / WSL / SSH) ───────────
+//
+// One `FileTarget` discriminated union (matching the TS `FileTarget`) selects the
+// runtime. Tauri binds the invoke key `target` to the `target` parameter, so the
+// wire payload is `{ target: { kind, … } }` (+ `{ path }` where applicable). The
+// `ssh` variant reuses the `SshSpawnParams` shape (its spawn-only extras are
+// `#[serde(default)]`, so the frontend sends a clean `{ host, port, username,
+// auth }`); the SSH arm keeps the existing `remote::{git,command_runner,
+// file_transfer}` behavior verbatim — only `local`/`wsl` are new.
 
-/// Hard cap on a single remote file read (512 KB), to avoid pulling an enormous
-/// file over SFTP into the IPC channel. A larger file is truncated to this prefix.
-const READ_FILE_CAP_BYTES: usize = 512 * 1024;
+/// Hard cap on a single file read (512 KB), to avoid pulling an enormous file
+/// into the IPC channel. A larger file is truncated to this prefix.
+const READ_FILE_CAP_BYTES: usize = crate::fsops::READ_FILE_CAP_BYTES;
+
+/// Where a Files/Git op runs (mirrors the TS `FileTarget`, serde tag = "kind").
+/// `Local` = native host shell (PowerShell/pwsh/cmd) with a native `cwd`; `Wsl` =
+/// the default WSL distro with a Linux `cwd`; `Ssh` = remote, carrying the same
+/// `SshSpawnParams` an ssh pane holds plus the working-dir `cwd`.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum FileTarget {
+    Local { cwd: String },
+    Wsl { cwd: String },
+    Ssh { ssh: SshSpawnParams, cwd: String },
+}
 
 /// Builds a one-shot [`RemoteCommandRunner`](crate::remote::command_runner) from
-/// the params' SSH coordinates and the shared pool/store, runs `command`, and
-/// returns its output. Does NOT open a persistent shell — exec-only over a
-/// throwaway pooled channel (W9 deliverable #3).
-async fn run_git(state: &AppState, ssh: SshSpawnParams, command: String) -> Result<String, String> {
+/// the SSH coordinates and the shared pool/store, runs `command`, and returns its
+/// output. Does NOT open a persistent shell — exec-only over a throwaway pooled
+/// channel (the W9 SSH path, reused by status/diff/list).
+async fn run_remote(
+    state: &AppState,
+    ssh: SshSpawnParams,
+    command: String,
+) -> Result<String, String> {
     let auth = resolve_auth(ssh.auth)?;
     let runner = crate::remote::command_runner::RemoteCommandRunner::new(
         ssh.host,
@@ -253,46 +272,13 @@ async fn run_git(state: &AppState, ssh: SshSpawnParams, command: String) -> Resu
     runner.run(&command).await.map_err(|e| e.to_string())
 }
 
-/// `git status --porcelain=v2 --branch` in `cwd` over the W6 command runner (one-
-/// shot exec, no persistent shell). Returns the raw porcelain text for the
-/// frontend to parse. The command string is the pure-tested
-/// [`git::status_command`](crate::remote::git::status_command); the live exec is
-/// the on-device gate.
-#[tauri::command]
-pub async fn git_status(
-    state: State<'_, AppState>,
+/// Reads a file over SFTP (russh-sftp, NOT a shell `cat`), capped, UTF-8-lossy.
+/// `path` must be absolute or home-relative (the frontend pre-joins it onto the
+/// cwd); the target's `cwd` is not applied here.
+async fn read_remote(
+    state: &AppState,
     ssh: SshSpawnParams,
-    cwd: String,
-) -> Result<String, String> {
-    let command = crate::remote::git::status_command(&cwd);
-    run_git(&state, ssh, command).await
-}
-
-/// `git diff [-- <path>]` in `cwd` over the W6 command runner (one-shot exec).
-/// Returns the raw unified diff. The command string is the pure-tested
-/// [`git::diff_command`](crate::remote::git::diff_command) (pager-defeat + cap);
-/// the live exec is the on-device gate.
-#[tauri::command]
-pub async fn git_diff(
-    state: State<'_, AppState>,
-    ssh: SshSpawnParams,
-    cwd: String,
-    path: Option<String>,
-) -> Result<String, String> {
-    let command = crate::remote::git::diff_command(&cwd, path.as_deref());
-    run_git(&state, ssh, command).await
-}
-
-/// Reads a remote file over SFTP (russh-sftp, NOT a shell `cat`) and returns it as
-/// a UTF-8-lossy `String`, capped at [`READ_FILE_CAP_BYTES`]. Opens the file
-/// read-only on a throwaway pooled channel via
-/// [`RemoteFileTransfer::read`](crate::remote::file_transfer::RemoteFileTransfer::read);
-/// the live SFTP read is the on-device gate.
-#[tauri::command]
-pub async fn read_remote_file(
-    state: State<'_, AppState>,
-    ssh: SshSpawnParams,
-    path: String,
+    path: &str,
 ) -> Result<String, String> {
     let auth = resolve_auth(ssh.auth)?;
     let transfer = crate::remote::file_transfer::RemoteFileTransfer::new(
@@ -304,10 +290,118 @@ pub async fn read_remote_file(
         state.known_hosts(),
     );
     let bytes = transfer
-        .read(&path, READ_FILE_CAP_BYTES)
+        .read(path, READ_FILE_CAP_BYTES)
         .await
         .map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Runs a blocking `fsops::{local,wsl}` op off the async runtime, flattening both
+/// the join error and the op's `anyhow::Error` into the command's `String` error.
+/// The local/wsl adapters use blocking `std::fs` / `std::process::Command`, so they
+/// must not run directly on a Tauri async worker.
+async fn run_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// Lists one directory level for the panel's Files browser. Dispatches on the
+/// target: native `std::fs`, `wsl.exe -- ls`, or a remote `ls` over the command
+/// runner (all parsed/sorted by the shared `fsops` logic).
+#[tauri::command]
+pub async fn fs_list_dir(
+    state: State<'_, AppState>,
+    target: FileTarget,
+) -> Result<Vec<crate::fsops::DirEntry>, String> {
+    match target {
+        FileTarget::Local { cwd } => run_blocking(move || crate::fsops::local::list_dir(&cwd)).await,
+        FileTarget::Wsl { cwd } => run_blocking(move || crate::fsops::wsl::list_dir(&cwd)).await,
+        FileTarget::Ssh { ssh, cwd } => {
+            let raw = run_remote(
+                &state,
+                ssh,
+                crate::fsops::ssh_ls_command(&cwd, crate::fsops::OUTPUT_CAP_BYTES),
+            )
+            .await?;
+            let mut entries = crate::fsops::parse_ls_ap1(&raw);
+            crate::fsops::sort_entries(&mut entries);
+            Ok(entries)
+        }
+    }
+}
+
+/// Reads a file (read-only) for the File viewer. `path` is absolute or relative
+/// to the target's cwd (resolved per path-flavor). Native → `std::fs`, WSL →
+/// `wsl.exe -- head -c`, SSH → SFTP.
+#[tauri::command]
+pub async fn fs_read_file(
+    state: State<'_, AppState>,
+    target: FileTarget,
+    path: String,
+) -> Result<String, String> {
+    match target {
+        FileTarget::Local { cwd } => {
+            run_blocking(move || crate::fsops::local::read_file(&path, &cwd, READ_FILE_CAP_BYTES))
+                .await
+        }
+        FileTarget::Wsl { cwd: _ } => {
+            run_blocking(move || crate::fsops::wsl::read_file(&path, READ_FILE_CAP_BYTES)).await
+        }
+        FileTarget::Ssh { ssh, cwd: _ } => read_remote(&state, ssh, &path).await,
+    }
+}
+
+/// `git status --porcelain=v2 --branch` for the target's cwd. Returns the raw
+/// porcelain text (with any folded git error) for the frontend parser.
+#[tauri::command]
+pub async fn vcs_git_status(
+    state: State<'_, AppState>,
+    target: FileTarget,
+) -> Result<String, String> {
+    match target {
+        FileTarget::Local { cwd } => {
+            let args = crate::fsops::git_status_args(&cwd);
+            run_blocking(move || crate::fsops::local::git(&args, crate::fsops::OUTPUT_CAP_BYTES)).await
+        }
+        FileTarget::Wsl { cwd } => {
+            let args = crate::fsops::git_status_args(&cwd);
+            run_blocking(move || crate::fsops::wsl::git(&args, crate::fsops::OUTPUT_CAP_BYTES)).await
+        }
+        FileTarget::Ssh { ssh, cwd } => {
+            run_remote(&state, ssh, crate::remote::git::status_command(&cwd)).await
+        }
+    }
+}
+
+/// `git diff [-- <path>]` for the target's cwd. Returns the raw unified diff.
+#[tauri::command]
+pub async fn vcs_git_diff(
+    state: State<'_, AppState>,
+    target: FileTarget,
+    path: Option<String>,
+) -> Result<String, String> {
+    match target {
+        FileTarget::Local { cwd } => {
+            let args = crate::fsops::git_diff_args(&cwd, path.as_deref());
+            run_blocking(move || crate::fsops::local::git(&args, crate::fsops::OUTPUT_CAP_BYTES)).await
+        }
+        FileTarget::Wsl { cwd } => {
+            let args = crate::fsops::git_diff_args(&cwd, path.as_deref());
+            run_blocking(move || crate::fsops::wsl::git(&args, crate::fsops::OUTPUT_CAP_BYTES)).await
+        }
+        FileTarget::Ssh { ssh, cwd } => {
+            run_remote(
+                &state,
+                ssh,
+                crate::remote::git::diff_command(&cwd, path.as_deref()),
+            )
+            .await
+        }
+    }
 }
 
 /// Loads the local project catalog (plan W7, ≙ the SwiftData store). The frontend

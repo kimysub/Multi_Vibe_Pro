@@ -5,7 +5,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { PaneLayoutJSON } from "./layout/paneLayout";
-import type { SshSpawnParams } from "./term/pane";
+import type { FileTarget } from "./filepanel/target";
 
 /** One persisted session inside a project (`order` is the visual sort key). */
 export interface SessionRecord {
@@ -110,31 +110,41 @@ export async function saveCatalog(catalog: Catalog): Promise<void> {
   await invoke("save_catalog", { catalog });
 }
 
-// ── W9-4 file/git viewer commands (backend registered in src-tauri/lib.rs) ────
-// The backend contract is `{ ssh, cwd }` / `{ ssh, cwd, path? }` / `{ ssh, path }`
-// where `ssh` is the same SshSpawnParams shape an ssh pane already holds. Each
-// wrapper returns null (never throws) without the Tauri runtime so the file panel
-// degrades to its empty/disabled state in a plain browser preview. A real backend
-// error (e.g. auth failure) still propagates so the panel can surface it.
+// ── Files & Git panel commands (cross-platform: local / wsl / ssh) ────────────
+// The backend contract is `{ target }` (+ `{ path }` where applicable), where
+// `target` is the FileTarget union (matching `commands::FileTarget`). Each wrapper
+// returns null (never throws) without the Tauri runtime so the panel degrades to
+// its empty state in a plain browser preview. A real backend error (e.g. auth
+// failure, "not a git repository") still propagates so the panel can surface it.
 
-/** `git status --porcelain=v2 --branch` in `cwd`. Returns null without a backend. */
-export async function gitStatus(ssh: SshSpawnParams, cwd: string): Promise<string | null> {
-  if (!isTauriAvailable()) return null;
-  return invoke<string>("git_status", { ssh, cwd });
+/** One directory entry (mirrors the Rust `fsops::DirEntry`). */
+export interface DirEntry {
+  name: string;
+  is_dir: boolean;
+  size: number | null;
 }
 
-/** `git diff` in `cwd` (optionally scoped to `path`). Returns null without a backend. */
-export async function gitDiff(
-  ssh: SshSpawnParams,
-  cwd: string,
-  path?: string,
-): Promise<string | null> {
+/** List one directory level for `target.cwd`. Returns null without a backend. */
+export async function fsListDir(target: FileTarget): Promise<DirEntry[] | null> {
   if (!isTauriAvailable()) return null;
-  return invoke<string>("git_diff", { ssh, cwd, path: path ?? null });
+  return invoke<DirEntry[]>("fs_list_dir", { target });
 }
 
-/** Read a remote file over SFTP (UTF-8-lossy). Returns null without a backend. */
-export async function readRemoteFile(ssh: SshSpawnParams, path: string): Promise<string | null> {
+/** Read a file (absolute, or relative to `target.cwd`), UTF-8-lossy + capped.
+ *  Returns null without a backend. */
+export async function fsReadFile(target: FileTarget, path: string): Promise<string | null> {
   if (!isTauriAvailable()) return null;
-  return invoke<string>("read_remote_file", { ssh, path });
+  return invoke<string>("fs_read_file", { target, path });
+}
+
+/** `git status --porcelain=v2 --branch` for `target.cwd`. Returns null without a backend. */
+export async function gitStatus(target: FileTarget): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_status", { target });
+}
+
+/** `git diff` for `target.cwd` (optionally scoped to `path`). Returns null without a backend. */
+export async function gitDiff(target: FileTarget, path?: string): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_diff", { target, path: path ?? null });
 }

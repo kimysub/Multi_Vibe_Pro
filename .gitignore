@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 
+# OMC orchestration state (plans, prd, progress, logs) — not source
+.omc/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

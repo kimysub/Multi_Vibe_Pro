@@ -760,6 +760,103 @@ body {
   background-color: #242424;
 }
 
+/* Files tab (directory browser) */
+.files-view {
+  overflow: hidden;
+}
+
+.files-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid #2b2b2b;
+}
+
+.files-up {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 1px solid #3b3b3b;
+  border-radius: 5px;
+  background-color: #2b2b2b;
+  color: #e6e6e6;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.files-up:hover:not(:disabled) {
+  background-color: #3b82f6;
+  border-color: #3b82f6;
+  color: #fff;
+}
+
+.files-up:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.files-path {
+  flex: 1;
+  min-width: 0;
+  font-family: "D2Coding", "Menlo", "Consolas", monospace;
+  font-size: 11px;
+  color: #8a8a8a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl; /* keep the tail (current dir) visible when truncated */
+  text-align: left;
+}
+
+.files-list {
+  flex: 1;
+  min-height: 0;
+  list-style: none;
+  margin: 0;
+  padding: 4px 6px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.files-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.files-glyph {
+  flex: none;
+  font-size: 12px;
+}
+
+.files-entry-button {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 4px;
+  background-color: transparent;
+  color: #e6e6e6;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.files-row.is-dir .files-entry-button {
+  color: #79c0ff;
+}
+
+.files-entry-button:hover {
+  background-color: #242424;
+}
+
 /* Diff + File tabs */
 .diff-scope {
   padding: 6px 10px;

@@ -20,6 +20,7 @@ mod commands;
 mod state;
 
 mod catalog;
+mod fsops;
 mod hostkey;
 mod model;
 mod remote;
@@ -41,9 +42,10 @@ pub fn run() {
             commands::resize,
             commands::close,
             commands::reap_session,
-            commands::git_status,
-            commands::git_diff,
-            commands::read_remote_file,
+            commands::fs_list_dir,
+            commands::fs_read_file,
+            commands::vcs_git_status,
+            commands::vcs_git_diff,
             commands::load_catalog,
             commands::save_catalog,
         ])

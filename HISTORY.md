@@ -2,6 +2,32 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-23 — Feature: Files & Git panel now works on PowerShell, WSL, and SSH (was SSH-only; file listing was missing)
+- **Symptom**: the right "Files & Git" panel did nothing for PowerShell/WSL panes, and there was no
+  directory/file listing anywhere. **Root cause**: the panel was built SSH-only — `src/main.ts`
+  `resolveContext` hard-returned `null` for any non-ssh pane (`spawn.kind !== "ssh"`), and the three backend
+  commands (`git_status`/`git_diff`/`read_remote_file`) only accepted `SshSpawnParams` and ran over
+  `RemoteCommandRunner`/SFTP. No `list_dir` command or browser UI existed; the "File" tab only opened a
+  hand-typed path.
+- **What · why · how**:
+  - **Transport-agnostic `FileTarget`** (`commands::FileTarget` ≙ `src/filepanel/target.ts`): `Local{cwd}` |
+    `Wsl{cwd}` | `Ssh{ssh,cwd}`. Four unified commands dispatch on it — `fs_list_dir`, `fs_read_file`,
+    `vcs_git_status`, `vcs_git_diff` — replacing the SSH-only trio (removed from `commands.rs` + `lib.rs`).
+  - **New `src-tauri/src/fsops/`**: pure builders/parsers (`git -C <cwd>` argv, `ls -Ap1` argv + parser,
+    dir-first entry sort, byte-cap/CR-strip) + `local` (native `std::fs` / `std::process::Command`) and `wsl`
+    (`wsl.exe -- <prog>`, argv = injection-safe) runtime adapters. SSH arm reuses `remote::{git,
+    command_runner,file_transfer}` verbatim (no behavior change to its command strings).
+  - **In-panel Files browser** (new first tab): seeded at the pane's launch dir, click a folder to descend /
+    file to open, with an Up button. Chosen over OSC 7 live-follow (no shell-prompt injection, works on every
+    transport immediately). `git -C <cwd>` is used everywhere so no `cd &&` shell prefix is needed.
+  - `resolveContext` now maps ssh / wsl (`shell==='wsl'`) / local-native and returns `null` only when there is
+    no focused pane; empty-state copy updated.
+- **Verification (off-device)**: 14 new Rust `fsops` tests (argv/`ls` parser/sort/cap, real-temp-dir
+  `std::fs` list+read) — **cargo 121 tests green**; 8 new TS `target.ts` path-helper tests (POSIX/Windows
+  join+parent round-trip) — **npm 63 tests green**; `tsc` + `vite build` clean. The pure logic is CI-tested
+  cross-platform; **live pwsh/wsl/ssh runtime is an on-device Windows manual gate** (Architecture §4.12,
+  tracked as the W9 on-device TODO).
+
 ## 2026-06-23 — Fix: project-switch pane overlap (stale arrangement.leafIds not resynced on switch-away)
 - **Symptom**: switching projects garbled the screen — the PREVIOUS project's panes overlapped the new
   project's. **Root cause (empirically confirmed via Playwright before+after)**: in `src/workstation.ts`
