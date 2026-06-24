@@ -2,6 +2,56 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-24 — Feature: lazygit-style Files & Git panel (multi-panel, keyboard-driven, full write actions)
+- **Request**: checking git status / file tree / file content / diff in the old panel was slow and
+  inconvenient (four tabs, one view at a time, all mouse-driven). Make it feel like **lazygit**, and (chosen
+  scope) go all the way to **full lazygit**: staging/commit/discard, branches, stash, commit log, push/pull.
+- **What · why**: the old tab panel forced a click-through round-trip for every check (Status tab → click file
+  → Diff tab → back). The new panel is ONE keyboard-driven screen — a navigable LIST + a LIVE main view that
+  updates as the selection moves (no tab switches) — across five sections (Status / Files / Branches /
+  Commits / Stash, keys 1–5 / Tab).
+- **How — backend (`src-tauri`)**:
+  - `fsops/mod.rs`: new PURE `git -C <cwd> …` argv builders — `git_add_args` / `git_reset_args` (stage/unstage,
+    path or `-A`), `git_checkout_path_args` + `git_clean_args` (discard), `git_commit_args`,
+    `git_branch_list_args` (TAB-separated `--format`), `git_checkout_args` / `git_create_branch_args`,
+    `git_stash_list/push/op_args`, `git_log_args` (0x1f-separated `--pretty`), `git_show_args`,
+    `git_push/pull_args`; `git_diff_args` gained a `staged` flag (`--cached`). TAB / `%x1f` are used as field
+    separators because both are illegal in a refname / one-line subject.
+  - `remote/git.rs`: the SSH mirror — one `cd <cwd> && LANG=C git … 2>&1 | head -c <cap>` string per op via a
+    `git_in` helper; EVERY user value (path/branch/message/rev) is `shell_single_quoted` (injection-safe).
+  - `commands.rs`: 14 new `#[tauri::command]`s (`vcs_git_stage/unstage/discard/commit/branches/checkout/
+    create_branch/stash_list/stash_push/stash_op/log/show/push/pull`) dispatching on the `FileTarget` exactly
+    like the read commands (native argv → no shell; `wsl.exe --` argv; re-quoted SSH string) via a small
+    `dispatch_git` helper; `vcs_git_diff` extended with `staged`. All registered in `lib.rs`.
+  - New Rust unit tests for the argv shapes, the staged/pathspec ordering, and SSH single-quote injection
+    safety of every mutating builder.
+- **How — frontend (`src`)**:
+  - `filepanel/gitStatus.ts`: each entry now exposes the porcelain X/Y columns + `staged` / `unstaged` booleans
+    (a file can be both), so the panel groups changes like lazygit.
+  - `filepanel/gitRefs.ts` (new): PURE `parseBranches` / `parseLog` / `parseStash` for the new listings
+    (TAB / 0x1f / `stash@{N}:` formats); error/blank lines are skipped → empty list, never a throw.
+  - `ipc.ts`: typed wrappers for every new command (graceful null without the Tauri runtime).
+  - `filepanel/filePanel.ts`: rewritten as the lazygit panel — sections, a live main view (reuses the CM6
+    diff/file editors), debounced selection→preview, and keybindings (j/k ↑↓ move · Tab/1-5 sections · ⏎
+    open/checkout/apply · space stage · a stage-all · c commit · d discard/drop · o pop · b branch · s stash ·
+    p/P pull/push · r refresh · / filter · ? help · Esc back). Keydown is bound to the panel ROOT (never
+    `window`) so a focused terminal keeps every key; a footer command-log shows each git op's output. Panel is
+    wider (460px default) and drag-resizable.
+  - `styles.css`: new `.lg-*` styles for the sections / list / XY badge / main view / overlays / resizer.
+- **Adversarial review**: a 4-lens review (shell-injection / git-semantics / frontend-logic / focus-keyboard)
+  with each high finding independently verified. Real issues fixed: (1) flag-injection guard on
+  checkout/create-branch — a ref/name starting with `-` is rejected (`reject_flaglike`); the SSH path was
+  already single-quoted, and a `--` separator was NOT used because it would change `checkout <branch>` into
+  the file-restore form; (2) the panel now loads status + the active section BEFORE the first render on a
+  context change (no stale/empty flash); (3) Esc on an overlay restores keyboard focus to the panel (parity
+  with the button paths); (4) filter Esc/Enter `stopPropagation`. Refuted (left as-is): the `` escape is
+  correct; the `mainSeq` checks already guard stale async responses; `clampSelection` already bounds the
+  selection. Known minor edge (graceful, documented): unstaging on an unborn branch surfaces git's "ambiguous
+  argument 'HEAD'" in the command-log like any other folded git error.
+- **Verification**: `cargo test` **135 passed / 0 failed / 0 warnings**, `npm run test:unit` **78 / 0**,
+  `npm run build` (tsc strict + vite) clean. The LIVE per-transport git WRITE runtime (pwsh/WSL/SSH) remains
+  the on-device Windows gate, as for every fsops op.
+
 ## 2026-06-24 — Change: dropped ToDos are now PINNED at the pane top (persistent) and cleared on done/delete
 - **Request**: the dropped-ToDo badge faded after ~3s; instead, a dropped ToDo should stay pinned at the top
   of the pane (showing which ToDos run in that session), and a pin should disappear when the ToDo is marked

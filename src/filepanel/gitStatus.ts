@@ -27,6 +27,18 @@ export interface GitStatusEntry {
   status: string;
   /** True for an untracked file (no committed blob → diff won't show content). */
   untracked: boolean;
+  /** The porcelain X (index/staged) column char, or "." when unchanged there. */
+  index: string;
+  /** The porcelain Y (worktree/unstaged) column char, or "." when unchanged. */
+  worktree: string;
+  /** True when there is a staged (index) change — the file belongs to the Staged group. */
+  staged: boolean;
+  /**
+   * True when there is an UNstaged change (worktree column set, untracked, or
+   * unmerged) — the file belongs to the Unstaged group. A file can be BOTH staged
+   * and unstaged (e.g. porcelain "MM": staged edits plus newer worktree edits).
+   */
+  unstaged: boolean;
 }
 
 /** Parsed `git status --porcelain=v2 --branch` model. */
@@ -98,10 +110,31 @@ export function parseGitStatus(raw: string): GitStatus {
       if (entry) status.entries.push(entry);
     } else if (kind === "u") {
       const path = unmergedPath(line);
-      if (path) status.entries.push({ path, status: "U", untracked: false });
+      if (path) {
+        // A conflict needs resolution → treat it as an unstaged change.
+        status.entries.push({
+          path,
+          status: "U",
+          untracked: false,
+          index: "U",
+          worktree: "U",
+          staged: false,
+          unstaged: true,
+        });
+      }
     } else if (kind === "?") {
       const path = line.slice(2);
-      if (path) status.entries.push({ path, status: "?", untracked: true });
+      if (path) {
+        status.entries.push({
+          path,
+          status: "?",
+          untracked: true,
+          index: ".",
+          worktree: "?",
+          staged: false,
+          unstaged: true,
+        });
+      }
     } else if (kind === "!") {
       // Ignored — not actionable in the viewer; skip.
       continue;
@@ -152,7 +185,17 @@ function parseChangedEntry(line: string, kind: string): GitStatusEntry | null {
   }
   if (!path) return null;
   const status = kind === "2" ? "R" : statusLetter(xy);
-  return { path, status, untracked: false };
+  const index = xy[0] ?? ".";
+  const worktree = xy[1] ?? ".";
+  return {
+    path,
+    status,
+    untracked: false,
+    index,
+    worktree,
+    staged: index !== ".",
+    unstaged: worktree !== ".",
+  };
 }
 
 /** Parse the path out of an unmerged ("u") entry: 10 fields then the path. */

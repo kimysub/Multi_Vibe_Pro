@@ -94,17 +94,36 @@ transport-agnostic `FileTarget`: `std::fs`/`Command` for native, `wsl.exe --`
 for WSL, `remote::{git,command_runner,file_transfer}` for SSH). Dropped from v1:
 CloudKit sync, external-display scenes.
 
-## 7. The Files & Git panel (`fsops` + `filepanel`)
+## 7. The Files & Git panel — lazygit (`fsops` + `remote::git` + `filepanel`)
 
-The right panel works for the focused pane on every transport. A `FileTarget`
-union (`commands::FileTarget` ≙ TS `filepanel/target.ts`) selects the runtime:
+The right panel is a **lazygit-style** single screen, not a tab stack: a navigable
+LIST plus a LIVE main view (diff / file content / `git show`) that updates as the
+selection moves — no tab round-trips. Five sections (Status / Files / Branches /
+Commits / Stash) switch by `Tab` or `1`–`5`; it is keyboard-driven (j/k ↑↓, space
+stage, c commit, d discard, b branch, s stash, p/P pull/push, ⏎ open·checkout·
+apply, / filter, ? help). The keydown handler is bound to the panel ROOT, never
+`window`, so a focused terminal keeps every key (typing in vim is never stolen);
+clicking the panel hands it the keyboard. `src/filepanel/filePanel.ts` is the
+component; `gitStatus.ts` (X/Y columns + staged/unstaged) and `gitRefs.ts`
+(branch/log/stash parsers) are the PURE, unit-tested models it renders.
+
+It works for the focused pane on every transport. A `FileTarget` union
+(`commands::FileTarget` ≙ TS `filepanel/target.ts`) selects the runtime:
 `Local{cwd}` (native PowerShell/pwsh/cmd), `Wsl{cwd}` (default distro), or
-`Ssh{ssh,cwd}` (remote). Four commands dispatch on it — `fs_list_dir`,
-`fs_read_file`, `vcs_git_status`, `vcs_git_diff`. Git uses `git -C <cwd> …`
-everywhere (the one invocation that works as bare argv on Windows AND in a POSIX
-shell); native/WSL run it via argv (no shell → injection-safe), SSH keeps the
-pure-tested `remote::git` shell strings. The Files tab is an in-panel directory
-browser seeded at the pane's launch dir (no OSC 7 / no shell-prompt injection);
-it owns its own navigation and does not follow `cd` typed in the terminal. The
-pure layer (argv builders, the `ls -Ap1` parser, entry ordering, path helpers) is
-unit-tested; the live `Command`/`wsl.exe`/SSH exec is the on-device gate (§4.12).
+`Ssh{ssh,cwd}` (remote). The command surface dispatches on it: reads —
+`fs_list_dir`, `fs_read_file`, `vcs_git_status`, `vcs_git_diff` (now with a
+`staged`/`--cached` flag), `vcs_git_branches`, `vcs_git_log`, `vcs_git_show`; and
+writes — `vcs_git_stage`/`unstage`/`discard`/`commit`/`checkout`/`create_branch`/
+`stash_{list,push,op}`/`push`/`pull`. Git uses `git -C <cwd> …` everywhere (the one
+invocation that works as bare argv on Windows AND in a POSIX shell); native/WSL run
+it via argv (no shell → injection-safe by construction), SSH builds a single
+`cd <cwd> && git … 2>&1 | head -c` string with EVERY user value (path, branch,
+message, rev) `shell_single_quoted` (pure-tested for injection safety). Listings
+use separators illegal in their data — a TAB between branch fields, `%x1f` between
+log fields — so parsing never mis-splits. The Files section is an in-panel
+directory browser seeded at the pane's launch dir (no OSC 7 / no shell-prompt
+injection); it owns its own navigation and does not follow `cd` typed in the
+terminal. The pure layer (argv builders, the `ls -Ap1` parser, entry ordering, path
+helpers, the branch/log/stash/status parsers) is unit-tested; the live
+`Command`/`wsl.exe`/SSH exec — now including the git WRITE path — is the on-device
+gate (§4.12).

@@ -39,7 +39,15 @@ test("parses an ordinary modified entry (type-1)", () => {
     "1 .M N... 100644 100644 100644 1111 2222 src/app.ts\n";
   const s = parseGitStatus(raw);
   assert.equal(s.entries.length, 1);
-  assert.deepEqual(s.entries[0], { path: "src/app.ts", status: "M", untracked: false });
+  assert.deepEqual(s.entries[0], {
+    path: "src/app.ts",
+    status: "M",
+    untracked: false,
+    index: ".",
+    worktree: "M",
+    staged: false,
+    unstaged: true,
+  });
 });
 
 test("parses a staged-added entry (index column carries the change)", () => {
@@ -85,9 +93,50 @@ test("parses untracked entries and marks them untracked", () => {
   const raw = "# branch.head main\n? scratch.log\n? build/out.js\n";
   const s = parseGitStatus(raw);
   assert.equal(s.entries.length, 2);
-  assert.deepEqual(s.entries[0], { path: "scratch.log", status: "?", untracked: true });
+  assert.deepEqual(s.entries[0], {
+    path: "scratch.log",
+    status: "?",
+    untracked: true,
+    index: ".",
+    worktree: "?",
+    staged: false,
+    unstaged: true,
+  });
   assert.equal(s.entries[1].path, "build/out.js");
   assert.equal(s.entries[1].untracked, true);
+});
+
+test("exposes staged vs unstaged from the porcelain X/Y columns", () => {
+  const raw = [
+    "1 A. N... 000000 100644 100644 0000 3333 staged_only.py", // index set, worktree clean
+    "1 .M N... 100644 100644 100644 1111 2222 unstaged_only.ts", // worktree only
+    "1 MM N... 100644 100644 100644 1111 2222 both.ts", // staged AND unstaged
+    "? brand_new.txt", // untracked → unstaged
+  ].join("\n");
+  const s = parseGitStatus(raw);
+  const by = (p: string) => s.entries.find((e) => e.path === p)!;
+
+  assert.equal(by("staged_only.py").staged, true);
+  assert.equal(by("staged_only.py").unstaged, false);
+
+  assert.equal(by("unstaged_only.ts").staged, false);
+  assert.equal(by("unstaged_only.ts").unstaged, true);
+
+  assert.equal(by("both.ts").staged, true);
+  assert.equal(by("both.ts").unstaged, true);
+  assert.equal(by("both.ts").index, "M");
+  assert.equal(by("both.ts").worktree, "M");
+
+  assert.equal(by("brand_new.txt").staged, false);
+  assert.equal(by("brand_new.txt").unstaged, true);
+});
+
+test("an unmerged entry is unstaged (needs resolution)", () => {
+  const s = parseGitStatus(
+    "u UU N... 100644 100644 100644 100644 1111 2222 3333 conflict.ts\n",
+  );
+  assert.equal(s.entries[0].staged, false);
+  assert.equal(s.entries[0].unstaged, true);
 });
 
 test("ignored (type-!) entries are skipped", () => {

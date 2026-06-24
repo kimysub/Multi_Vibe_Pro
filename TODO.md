@@ -31,6 +31,19 @@
 - [x] **W9 — Files & Git panel (cross-platform)** — generalized the (originally SSH-only) right panel to **PowerShell/pwsh/cmd, WSL, and SSH** via a `FileTarget` union + 4 unified commands (`fs_list_dir` / `fs_read_file` / `vcs_git_status` / `vcs_git_diff`). New `src-tauri/src/fsops/` (pure argv/`ls -Ap1` parser/entry-sort + `local` std::fs/`Command` + `wsl` `wsl.exe --` adapters); SSH arm reuses `remote/{git,command_runner,file_transfer}` unchanged. Added an in-panel **Files browser** (seeded at the pane launch dir, no shell injection) as the first tab. `git -C <cwd>` everywhere (no `cd &&`). 14 new Rust fsops tests + 8 TS `target.ts` path-helper tests (cargo 121 / npm 63 green; tsc + vite build clean).
   - [ ] **W9 on-device (Windows, manual gate)** — verify LIVE pwsh/wsl/ssh runtime: per-transport pane shows Files list, Status, per-file Diff, and file content; navigation + Up; non-git dir message; browser graceful-degradation. (Runtime = on-device only, Architecture §4.12.)
 
+- [x] **Files & Git panel → lazygit redesign (full)** — replaced the four-tab one-view-at-a-time panel with a
+  single keyboard-driven screen: a navigable LIST + a LIVE main view (diff/content/commit) that updates as the
+  selection moves, across five sections (Status / Files / Branches / Commits / Stash; Tab or 1–5). Added the
+  full write surface: stage/unstage (space) + stage-all (a), commit (c), discard (d), branches (⏎ checkout / b
+  create), stash (s push / ⏎ apply / o pop / d drop), commit log + `git show`, push (P) / pull (p). Backend:
+  14 new cross-transport commands (`vcs_git_*`) on the same `FileTarget` dispatch (native argv / `wsl.exe --` /
+  re-quoted SSH string), staged-diff flag on `vcs_git_diff`; pure argv builders (`fsops`) + SSH shell-strings
+  (`remote::git`) with single-quote injection safety; new Rust + TS (`gitRefs`, extended `gitStatus`) unit
+  tests. Keydown bound to the panel root (terminal keeps its keys); panel widened + drag-resizable.
+  - [ ] **on-device gate (Windows app)** — verify the LIVE git write path per transport (pwsh / WSL / SSH):
+    stage→commit→push round-trip, branch checkout/create, stash push/apply/pop/drop, discard. The list/diff
+    navigation, keybindings, and graceful no-backend degradation are browser-verifiable (`npm run dev`).
+
 - [x] **ToDo → pane drag & drop** — sidebar ToDo rows are `draggable`; dropping one on a pane TYPES its text at that pane's prompt (no Enter — type-only, never auto-runs) and PINS it at the pane top (`.pane-pins`, persistent — cleared when the ToDo is marked done/deleted in the sidebar via `workstation.unpinTodoEverywhere`). Requires `dragDropEnabled:false` in tauri.conf.json (Tauri swallows HTML5 DnD otherwise). Drop targets the pane under the cursor (bound in `adoptPane`, not the focused pane); capture-phase `drop`/`dragover` + `preventDefault` so xterm's hidden textarea can't swallow it. Pure payload/normalize in `src/ui/todoDrag.ts` (7 TS tests; npm 70 green, tsc+vite clean).
   - [ ] **on-device gate (Windows app)** — confirm a live session receives the typed text with the cursor left at end-of-line (no Enter). DnD/badge/highlight themselves are browser-verifiable.
 

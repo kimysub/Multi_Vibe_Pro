@@ -377,31 +377,304 @@ pub async fn vcs_git_status(
     }
 }
 
-/// `git diff [-- <path>]` for the target's cwd. Returns the raw unified diff.
+/// `git diff [--cached] [-- <path>]` for the target's cwd. `staged` selects the
+/// index-vs-HEAD (staged) diff. Returns the raw unified diff.
 #[tauri::command]
 pub async fn vcs_git_diff(
     state: State<'_, AppState>,
     target: FileTarget,
     path: Option<String>,
+    staged: Option<bool>,
 ) -> Result<String, String> {
+    let staged = staged.unwrap_or(false);
     match target {
         FileTarget::Local { cwd } => {
-            let args = crate::fsops::git_diff_args(&cwd, path.as_deref());
+            let args = crate::fsops::git_diff_args(&cwd, path.as_deref(), staged);
             run_blocking(move || crate::fsops::local::git(&args, crate::fsops::OUTPUT_CAP_BYTES)).await
         }
         FileTarget::Wsl { cwd } => {
-            let args = crate::fsops::git_diff_args(&cwd, path.as_deref());
+            let args = crate::fsops::git_diff_args(&cwd, path.as_deref(), staged);
             run_blocking(move || crate::fsops::wsl::git(&args, crate::fsops::OUTPUT_CAP_BYTES)).await
         }
         FileTarget::Ssh { ssh, cwd } => {
             run_remote(
                 &state,
                 ssh,
-                crate::remote::git::diff_command(&cwd, path.as_deref()),
+                crate::remote::git::diff_command(&cwd, path.as_deref(), staged),
             )
             .await
         }
     }
+}
+
+// ── lazygit write + listing commands (cross-transport) ───────────────────────
+// Each dispatches on the FileTarget exactly like the read commands above: native
+// `git` argv (no shell → injection-safe), `wsl.exe -- git` argv, or a re-quoted
+// remote shell string. The local/wsl `git()` runner returns merged stdout+stderr
+// (folded errors surface) and never errors on a non-zero git exit, so the panel's
+// command-log can show what happened. `cap` bounds every capture.
+
+/// Runs the native/WSL `git <args>` for a [`FileTarget`], or the SSH `command`,
+/// capping output. The `args`/`command` are built by the caller per-op so this
+/// stays a thin dispatcher (the one shape all write/list ops share).
+async fn dispatch_git(
+    state: &AppState,
+    target: FileTarget,
+    local_wsl_args: Vec<String>,
+    ssh_command: impl FnOnce(&str) -> String + Send,
+) -> Result<String, String> {
+    const CAP: usize = crate::fsops::OUTPUT_CAP_BYTES;
+    match target {
+        FileTarget::Local { cwd: _ } => {
+            run_blocking(move || crate::fsops::local::git(&local_wsl_args, CAP)).await
+        }
+        FileTarget::Wsl { cwd: _ } => {
+            run_blocking(move || crate::fsops::wsl::git(&local_wsl_args, CAP)).await
+        }
+        FileTarget::Ssh { ssh, cwd } => run_remote(state, ssh, ssh_command(&cwd)).await,
+    }
+}
+
+/// Returns the cwd of a [`FileTarget`] (the working dir the op runs against).
+fn target_cwd(target: &FileTarget) -> &str {
+    match target {
+        FileTarget::Local { cwd } | FileTarget::Wsl { cwd } | FileTarget::Ssh { cwd, .. } => cwd,
+    }
+}
+
+/// `git add` — stage one path (`-- <path>`) or everything (`-A`, `path` = None).
+#[tauri::command]
+pub async fn vcs_git_stage(
+    state: State<'_, AppState>,
+    target: FileTarget,
+    path: Option<String>,
+) -> Result<String, String> {
+    let cwd = target_cwd(&target).to_string();
+    let args = crate::fsops::git_add_args(&cwd, path.as_deref());
+    let p = path.clone();
+    dispatch_git(&state, target, args, move |c| {
+        crate::remote::git::stage_command(c, p.as_deref())
+    })
+    .await
+}
+
+/// `git reset -q HEAD` — unstage one path or everything (`path` = None).
+#[tauri::command]
+pub async fn vcs_git_unstage(
+    state: State<'_, AppState>,
+    target: FileTarget,
+    path: Option<String>,
+) -> Result<String, String> {
+    let cwd = target_cwd(&target).to_string();
+    let args = crate::fsops::git_reset_args(&cwd, path.as_deref());
+    let p = path.clone();
+    dispatch_git(&state, target, args, move |c| {
+        crate::remote::git::unstage_command(c, p.as_deref())
+    })
+    .await
+}
+
+/// Discard a path's changes: tracked → `git checkout -- <path>`; untracked →
+/// `git clean -fd -- <path>`. The frontend confirms before calling (destructive).
+#[tauri::command]
+pub async fn vcs_git_discard(
+    state: State<'_, AppState>,
+    target: FileTarget,
+    path: String,
+    untracked: bool,
+) -> Result<String, String> {
+    let cwd = target_cwd(&target).to_string();
+    let args = if untracked {
+        crate::fsops::git_clean_args(&cwd, &path)
+    } else {
+        crate::fsops::git_checkout_path_args(&cwd, &path)
+    };
+    let p = path.clone();
+    dispatch_git(&state, target, args, move |c| {
+        if untracked {
+            crate::remote::git::clean_command(c, &p)
+        } else {
+            crate::remote::git::checkout_path_command(c, &p)
+        }
+    })
+    .await
+}
+
+/// `git commit -m <message>`.
+#[tauri::command]
+pub async fn vcs_git_commit(
+    state: State<'_, AppState>,
+    target: FileTarget,
+    message: String,
+) -> Result<String, String> {
+    let cwd = target_cwd(&target).to_string();
+    let args = crate::fsops::git_commit_args(&cwd, &message);
+    let m = message.clone();
+    dispatch_git(&state, target, args, move |c| {
+        crate::remote::git::commit_command(c, &m)
+    })
+    .await
+}
+
+/// `git branch --list --format=…` — local branches (raw TAB-separated lines).
+#[tauri::command]
+pub async fn vcs_git_branches(
+    state: State<'_, AppState>,
+    target: FileTarget,
+) -> Result<String, String> {
+    let cwd = target_cwd(&target).to_string();
+    let args = crate::fsops::git_branch_list_args(&cwd);
+    dispatch_git(&state, target, args, crate::remote::git::branch_list_command).await
+}
+
+/// Rejects a branch/ref that begins with `-`. On the native/WSL argv path a ref is
+/// passed WITHOUT a `--` separator (a `--` would change `checkout <branch>` into the
+/// file-restore form), so a leading `-` could otherwise be read as a git flag. git
+/// itself forbids a branch name starting with `-`, so this only ever rejects a
+/// malformed input — but it closes that flag-injection surface in a version-
+/// independent way (the SSH path is already single-quoted).
+fn reject_flaglike(name: &str) -> Result<(), String> {
+    if name.starts_with('-') {
+        return Err(format!("invalid name {name:?}: must not start with '-'"));
+    }
+    Ok(())
+}
+
+/// `git checkout <branch>` — switch to an existing branch.
+#[tauri::command]
+pub async fn vcs_git_checkout(
+    state: State<'_, AppState>,
+    target: FileTarget,
+    branch: String,
+) -> Result<String, String> {
+    reject_flaglike(&branch)?;
+    let cwd = target_cwd(&target).to_string();
+    let args = crate::fsops::git_checkout_args(&cwd, &branch);
+    let b = branch.clone();
+    dispatch_git(&state, target, args, move |c| {
+        crate::remote::git::checkout_command(c, &b)
+    })
+    .await
+}
+
+/// `git checkout -b <name>` — create + switch to a new branch.
+#[tauri::command]
+pub async fn vcs_git_create_branch(
+    state: State<'_, AppState>,
+    target: FileTarget,
+    name: String,
+) -> Result<String, String> {
+    reject_flaglike(&name)?;
+    let cwd = target_cwd(&target).to_string();
+    let args = crate::fsops::git_create_branch_args(&cwd, &name);
+    let n = name.clone();
+    dispatch_git(&state, target, args, move |c| {
+        crate::remote::git::create_branch_command(c, &n)
+    })
+    .await
+}
+
+/// `git stash list` — raw `stash@{N}: …` lines.
+#[tauri::command]
+pub async fn vcs_git_stash_list(
+    state: State<'_, AppState>,
+    target: FileTarget,
+) -> Result<String, String> {
+    let cwd = target_cwd(&target).to_string();
+    let args = crate::fsops::git_stash_list_args(&cwd);
+    dispatch_git(&state, target, args, crate::remote::git::stash_list_command).await
+}
+
+/// `git stash push [-m <message>]` — stash all current changes.
+#[tauri::command]
+pub async fn vcs_git_stash_push(
+    state: State<'_, AppState>,
+    target: FileTarget,
+    message: Option<String>,
+) -> Result<String, String> {
+    let cwd = target_cwd(&target).to_string();
+    let args = crate::fsops::git_stash_push_args(&cwd, message.as_deref());
+    let m = message.clone();
+    dispatch_git(&state, target, args, move |c| {
+        crate::remote::git::stash_push_command(c, m.as_deref())
+    })
+    .await
+}
+
+/// `git stash <op> stash@{<index>}` for `op` ∈ {apply, pop, drop}. The frontend
+/// passes a known op string; an unknown op is rejected (no shell, but be strict).
+#[tauri::command]
+pub async fn vcs_git_stash_op(
+    state: State<'_, AppState>,
+    target: FileTarget,
+    op: String,
+    index: usize,
+) -> Result<String, String> {
+    let op = match op.as_str() {
+        "apply" | "pop" | "drop" => op,
+        other => return Err(format!("unknown stash op: {other}")),
+    };
+    let cwd = target_cwd(&target).to_string();
+    let args = crate::fsops::git_stash_op_args(&cwd, &op, index);
+    let o = op.clone();
+    dispatch_git(&state, target, args, move |c| {
+        crate::remote::git::stash_op_command(c, &o, index)
+    })
+    .await
+}
+
+/// `git log -n <limit> --pretty=format:…` — recent commits (raw 0x1f-separated lines).
+#[tauri::command]
+pub async fn vcs_git_log(
+    state: State<'_, AppState>,
+    target: FileTarget,
+    limit: Option<usize>,
+) -> Result<String, String> {
+    let limit = limit.unwrap_or(100).clamp(1, 1000);
+    let cwd = target_cwd(&target).to_string();
+    let args = crate::fsops::git_log_args(&cwd, limit);
+    dispatch_git(&state, target, args, move |c| {
+        crate::remote::git::log_command(c, limit)
+    })
+    .await
+}
+
+/// `git show <rev>` — the diff for a commit or stash (e.g. `abc123` or `stash@{0}`).
+#[tauri::command]
+pub async fn vcs_git_show(
+    state: State<'_, AppState>,
+    target: FileTarget,
+    rev: String,
+) -> Result<String, String> {
+    let cwd = target_cwd(&target).to_string();
+    let args = crate::fsops::git_show_args(&cwd, &rev);
+    let r = rev.clone();
+    dispatch_git(&state, target, args, move |c| {
+        crate::remote::git::show_command(c, &r)
+    })
+    .await
+}
+
+/// `git push` — push the current branch to its upstream.
+#[tauri::command]
+pub async fn vcs_git_push(
+    state: State<'_, AppState>,
+    target: FileTarget,
+) -> Result<String, String> {
+    let cwd = target_cwd(&target).to_string();
+    let args = crate::fsops::git_push_args(&cwd);
+    dispatch_git(&state, target, args, crate::remote::git::push_command).await
+}
+
+/// `git pull` — integrate the upstream into the current branch.
+#[tauri::command]
+pub async fn vcs_git_pull(
+    state: State<'_, AppState>,
+    target: FileTarget,
+) -> Result<String, String> {
+    let cwd = target_cwd(&target).to_string();
+    let args = crate::fsops::git_pull_args(&cwd);
+    dispatch_git(&state, target, args, crate::remote::git::pull_command).await
 }
 
 /// Loads the local project catalog (plan W7, ≙ the SwiftData store). The frontend
@@ -419,4 +692,21 @@ pub fn save_catalog(catalog: Catalog) -> Result<(), String> {
     catalog
         .save(&Catalog::default_path())
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_flaglike_blocks_a_leading_dash_ref() {
+        // A branch/ref starting with '-' is rejected (it would be read as a git flag
+        // on the `--`-free native/WSL `checkout <branch>` argv path).
+        assert!(reject_flaglike("--upload-pack=evil").is_err());
+        assert!(reject_flaglike("-f").is_err());
+        // Real refnames (git forbids a leading '-') pass through untouched.
+        assert!(reject_flaglike("main").is_ok());
+        assert!(reject_flaglike("feature/x").is_ok());
+        assert!(reject_flaglike("release-1.2").is_ok());
+    }
 }

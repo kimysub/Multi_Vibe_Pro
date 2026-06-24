@@ -143,8 +143,111 @@ export async function gitStatus(target: FileTarget): Promise<string | null> {
   return invoke<string>("vcs_git_status", { target });
 }
 
-/** `git diff` for `target.cwd` (optionally scoped to `path`). Returns null without a backend. */
-export async function gitDiff(target: FileTarget, path?: string): Promise<string | null> {
+/** `git diff` for `target.cwd` (optionally scoped to `path`; `staged` → `--cached`).
+ *  Returns null without a backend. */
+export async function gitDiff(
+  target: FileTarget,
+  path?: string,
+  staged = false,
+): Promise<string | null> {
   if (!isTauriAvailable()) return null;
-  return invoke<string>("vcs_git_diff", { target, path: path ?? null });
+  return invoke<string>("vcs_git_diff", { target, path: path ?? null, staged });
+}
+
+// ── lazygit write + listing commands ─────────────────────────────────────────
+// Mutating wrappers return the backend's merged stdout+stderr so the panel's
+// command-log can show what git said; listing wrappers return raw text for the
+// pure parsers (gitStatus.ts / gitRefs.ts). All return null without the Tauri
+// runtime so the panel degrades gracefully in a browser preview.
+
+/** `git add` — stage one `path`, or everything when `path` is omitted. */
+export async function gitStage(target: FileTarget, path?: string): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_stage", { target, path: path ?? null });
+}
+
+/** `git reset HEAD` — unstage one `path`, or everything when omitted. */
+export async function gitUnstage(target: FileTarget, path?: string): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_unstage", { target, path: path ?? null });
+}
+
+/** Discard a path: tracked → `checkout --`, untracked → `clean -fd`. Destructive. */
+export async function gitDiscard(
+  target: FileTarget,
+  path: string,
+  untracked: boolean,
+): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_discard", { target, path, untracked });
+}
+
+/** `git commit -m <message>`. */
+export async function gitCommit(target: FileTarget, message: string): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_commit", { target, message });
+}
+
+/** `git branch --list --format=…` — raw TAB-separated lines for `parseBranches`. */
+export async function gitBranches(target: FileTarget): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_branches", { target });
+}
+
+/** `git checkout <branch>`. */
+export async function gitCheckout(target: FileTarget, branch: string): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_checkout", { target, branch });
+}
+
+/** `git checkout -b <name>`. */
+export async function gitCreateBranch(target: FileTarget, name: string): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_create_branch", { target, name });
+}
+
+/** `git stash list` — raw `stash@{N}: …` lines for `parseStash`. */
+export async function gitStashList(target: FileTarget): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_stash_list", { target });
+}
+
+/** `git stash push [-m <message>]`. */
+export async function gitStashPush(target: FileTarget, message?: string): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_stash_push", { target, message: message ?? null });
+}
+
+/** `git stash <op> stash@{index}` for `op` ∈ {apply, pop, drop}. */
+export async function gitStashOp(
+  target: FileTarget,
+  op: "apply" | "pop" | "drop",
+  index: number,
+): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_stash_op", { target, op, index });
+}
+
+/** `git log -n <limit> --pretty=format:…` — raw 0x1f-separated lines for `parseLog`. */
+export async function gitLog(target: FileTarget, limit = 100): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_log", { target, limit });
+}
+
+/** `git show <rev>` — the unified diff for a commit or stash (e.g. `stash@{0}`). */
+export async function gitShow(target: FileTarget, rev: string): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_show", { target, rev });
+}
+
+/** `git push` — returns the merged stdout+stderr. */
+export async function gitPush(target: FileTarget): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_push", { target });
+}
+
+/** `git pull` — returns the merged stdout+stderr. */
+export async function gitPull(target: FileTarget): Promise<string | null> {
+  if (!isTauriAvailable()) return null;
+  return invoke<string>("vcs_git_pull", { target });
 }
