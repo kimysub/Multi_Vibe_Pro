@@ -97,9 +97,12 @@ export class Pane {
   private fontSize: number = FONT_DEFAULT;
   private closed = false;
   private reconnectBanner: HTMLElement | null = null;
-  /** Auto-fading overlay naming the last ToDo dropped on this pane (+ its timer). */
-  private dropBadge: HTMLElement | null = null;
-  private dropBadgeTimer: number | null = null;
+  /** ToDos dropped into this session, pinned to the pane top (id → text, in drop
+   *  order). Persistent — a pin stays until the ToDo is completed/deleted in the
+   *  sidebar (which calls `unpinTodo`). In-memory: survives reconnect/project-switch
+   *  (same Pane object), cleared on pane close. */
+  private readonly pinnedTodos = new Map<string, string>();
+  private pinStrip: HTMLElement | null = null;
   /** The GPU renderer addon (null after a context loss → permanent DOM renderer,
    *  or if WebGL was unavailable at startup). Used to guard `clearTextureAtlas`. */
   private webgl: WebglAddon | null = null;
@@ -308,29 +311,42 @@ export class Pane {
     return true;
   }
 
-  /** Flash a small overlay badge naming the ToDo just dropped on this pane; it
-   *  auto-fades after ~3s (the timer resets on each drop). `sent === false` (no
-   *  live session) shows a "pane not ready" hint instead of the text. */
-  flashDropped(text: string, sent: boolean): void {
-    if (this.dropBadgeTimer !== null) {
-      window.clearTimeout(this.dropBadgeTimer);
-      this.dropBadgeTimer = null;
+  /** Pin a dropped ToDo to the top of this pane. The pin is PERSISTENT — it stays
+   *  until the ToDo is marked done or deleted in the sidebar (which calls
+   *  `unpinTodo`). Re-dropping the same ToDo id just moves it to the newest slot
+   *  (no duplicate). */
+  pinTodo(id: string, text: string): void {
+    this.pinnedTodos.delete(id); // re-insert so a re-drop reorders to newest
+    this.pinnedTodos.set(id, text);
+    this.renderPins();
+  }
+
+  /** Remove a pinned ToDo by id — called when it is completed/deleted in the list. */
+  unpinTodo(id: string): void {
+    if (this.pinnedTodos.delete(id)) this.renderPins();
+  }
+
+  /** Rebuild the pinned-ToDo strip overlay at the top of the pane (removed when
+   *  empty). pointer-events stay off so it never blocks the terminal. */
+  private renderPins(): void {
+    if (this.pinnedTodos.size === 0) {
+      this.pinStrip?.remove();
+      this.pinStrip = null;
+      return;
     }
-    if (!this.dropBadge) {
-      this.dropBadge = document.createElement("div");
-      this.dropBadge.className = "pane-drop-badge";
-      this.container.appendChild(this.dropBadge);
+    if (!this.pinStrip) {
+      this.pinStrip = document.createElement("div");
+      this.pinStrip.className = "pane-pins";
+      this.container.appendChild(this.pinStrip);
     }
-    this.dropBadge.textContent = sent ? `▸ ${text}` : "Pane not ready";
-    this.dropBadge.classList.toggle("not-ready", !sent);
-    this.dropBadge.classList.add("visible");
-    // Fade out by toggling `.visible` only — the node is DELIBERATELY kept in the
-    // DOM (opacity:0, pointer-events:none) so the next drop reuses it; don't "tidy"
-    // it by removing the element.
-    this.dropBadgeTimer = window.setTimeout(() => {
-      this.dropBadge?.classList.remove("visible");
-      this.dropBadgeTimer = null;
-    }, 3000);
+    this.pinStrip.replaceChildren();
+    for (const text of this.pinnedTodos.values()) {
+      const chip = document.createElement("span");
+      chip.className = "pane-pin-chip";
+      chip.textContent = `▸ ${text}`;
+      chip.title = text;
+      this.pinStrip.appendChild(chip);
+    }
   }
 
   private handleEvent(msg: SessionEvent): void {
@@ -461,10 +477,9 @@ export class Pane {
       this.backendId = null;
     }
     this.clearReconnectBanner();
-    if (this.dropBadgeTimer !== null) {
-      window.clearTimeout(this.dropBadgeTimer);
-      this.dropBadgeTimer = null;
-    }
+    this.pinnedTodos.clear();
+    this.pinStrip?.remove();
+    this.pinStrip = null;
     // Dispose the GPU addon before the terminal (null after a context loss, so
     // this is a no-op then — no double-dispose).
     this.webgl?.dispose();

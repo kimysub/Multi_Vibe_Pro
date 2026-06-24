@@ -2,6 +2,25 @@
 
 > Dated changelog, newest first.
 
+## 2026-06-24 — Change: dropped ToDos are now PINNED at the pane top (persistent) and cleared on done/delete
+- **Request**: the dropped-ToDo badge faded after ~3s; instead, a dropped ToDo should stay pinned at the top
+  of the pane (showing which ToDos run in that session), and a pin should disappear when the ToDo is marked
+  done or deleted in the sidebar.
+- **How**:
+  - `src/term/pane.ts`: replaced the auto-fading `.pane-drop-badge` (and its timer) with a persistent
+    pinned-ToDo strip — `pinnedTodos: Map<id,text>` + `pinTodo(id,text)` (re-drop reorders, no dup),
+    `unpinTodo(id)`, and `renderPins()` (a `.pane-pins` strip of `.pane-pin-chip`, removed when empty).
+    In-memory per live Pane (survives reconnect/project-switch, cleared on close); dispose clears it.
+  - `src/workstation.ts`: the drop handler now `pinTodo`s instead of `flashDropped`; new public
+    `unpinTodoEverywhere(todoId)` iterates all panes and unpins.
+  - `src/ui/sidebar.ts`: `SidebarWorkstation` gains `unpinTodoEverywhere`; the ToDo checkbox (when newly
+    completed) and the delete button call it, so the pin clears wherever the ToDo was dropped.
+  - `src/styles.css`: `.pane-drop-badge` → `.pane-pins` (top strip, wrap, pointer-events:none, z-index below
+    the close button) + `.pane-pin-chip`.
+- **Verification**: tsc + vite build clean; npm 70 tests unaffected (pure `todoDrag` logic unchanged). The
+  pin UI + done/delete-clears-pin are browser-verifiable (`npm run dev`); typed-text-into-a-live-session
+  remains the Windows on-device gate.
+
 ## 2026-06-24 — Fix: ToDo drop did nothing on the real Windows app (Tauri swallowed HTML5 drag-drop)
 - **Symptom (on-device)**: dragging a ToDo started fine (grab cursor) but dropping it on a pane never pasted.
 - **Root cause**: Tauri registers a native OS drag-drop handler on the WebView2 window by default

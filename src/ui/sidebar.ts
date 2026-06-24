@@ -48,6 +48,11 @@ export interface SidebarWorkstation {
     projectId: string,
     fallback: { project: Project; spawnFor: () => SpawnConfig } | null,
   ): void;
+  /**
+   * Remove a ToDo's pinned chip from every pane. Called when a ToDo is marked done
+   * or deleted, so a ToDo pinned into a session by drag-drop stops being shown.
+   */
+  unpinTodoEverywhere(todoId: string): void;
 }
 
 /** The connection types the creation flow offers. */
@@ -595,6 +600,8 @@ export class Sidebar {
         checkbox.checked = todo.done;
         checkbox.addEventListener("change", () => {
           this.store.mutateProject(project.id, (p) => toggleTodo(p, todo.id));
+          // Newly completed (was not done) → drop its pin from every pane.
+          if (!todo.done) this.workstation.unpinTodoEverywhere(todo.id);
           this.render();
         });
         const label = el("span", "todo-text", todo.text);
@@ -603,6 +610,7 @@ export class Sidebar {
         remove.title = "Delete";
         remove.addEventListener("click", () => {
           this.store.mutateProject(project.id, (p) => deleteTodo(p, todo.id));
+          this.workstation.unpinTodoEverywhere(todo.id); // drop its pin from every pane
           this.render();
         });
         item.append(checkbox, label, remove);

@@ -505,14 +505,25 @@ body {
   outline-offset: -2px;
 }
 
-/* Auto-fading overlay naming the ToDo just dropped on this pane (top-left, mirrors
-   .pane-close on the right). pointer-events:none so it never blocks the terminal. */
-.pane-drop-badge {
+/* ToDos dropped into this pane's session, PINNED at the top (persistent — cleared
+   only when the ToDo is marked done/deleted). A wrapping chip strip; left of the
+   close button (z-index below it). pointer-events:none so it never blocks the terminal. */
+.pane-pins {
   position: absolute;
   top: 6px;
   left: 10px;
-  max-width: calc(100% - 44px);
-  z-index: 15;
+  right: 30px;
+  z-index: 14;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 40%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.pane-pin-chip {
+  max-width: 100%;
   padding: 2px 8px;
   border-radius: 4px;
   background-color: rgba(59, 130, 246, 0.9);
@@ -523,17 +534,6 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.2s ease;
-}
-
-.pane-drop-badge.visible {
-  opacity: 1;
-}
-
-.pane-drop-badge.not-ready {
-  background-color: rgba(120, 120, 120, 0.9);
 }
 
 /* xterm fills its leaf pane. */

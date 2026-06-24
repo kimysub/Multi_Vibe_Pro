@@ -210,8 +210,8 @@ export class Workstation {
         const dt = e.dataTransfer;
         const todo = dt ? parseTodoDrag((m) => dt.getData(m)) : null;
         if (!todo) return;
-        const sent = pane.insertText(todo.text);
-        pane.flashDropped(todo.text, sent);
+        pane.insertText(todo.text);
+        pane.pinTodo(todo.id, todo.text); // persistent pin at the pane top
         this.router.focus(sessionId);
       },
       true,
@@ -713,6 +713,12 @@ export class Workstation {
   paneFor(sessionId: string | null): Pane | null {
     if (sessionId === null) return null;
     return this.panes.get(sessionId) ?? null;
+  }
+
+  /** Remove a pinned ToDo from EVERY pane (called by the sidebar when a ToDo is
+   *  marked done or deleted, so its pinned chip disappears wherever it was dropped). */
+  unpinTodoEverywhere(todoId: string): void {
+    for (const pane of this.panes.values()) pane.unpinTodo(todoId);
   }
 
   get currentLayout(): PaneLayout {
