@@ -2,6 +2,30 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-09 — CI: publish a rolling "latest" GitHub pre-release on every main push
+- **Request**: the Windows build workflow already produced installers but only as a 14-day workflow
+  artifact. Extend it so that after the build it also uploads the version to GitHub Releases.
+- **Decisions** (via `/plan` interview): release on **every push to main**, version **auto-synced from
+  config** (no manual editing), materialized as a **rolling `latest` pre-release** — one release+tag,
+  overwritten each push, always the newest build.
+- **What · why — `.github/workflows/build-windows.yml`**:
+  - Added `permissions: contents: write` so the built-in `GITHUB_TOKEN` can create/replace the release+tag.
+  - New **Compute rolling version** step: `VERSION=<base>-<run_number>` where `<base>` is read from
+    `tauri.conf.json` and `<run_number>` is the monotonic `github.run_number` (e.g. `0.1.0-42`).
+  - New **Sync version into config** step: patches `tauri.conf.json` + `package.json` to `$VERSION` on the
+    runner (ephemeral, never committed) so the installer filenames carry the build version.
+  - New **Publish rolling "latest" pre-release** step (`gh release delete latest --cleanup-tag` →
+    `gh release create latest --prerelease --target $SHA <nsis exe> <msi>`); guarded by
+    `if: github.ref == 'refs/heads/main'` so only main ever publishes (a `workflow_dispatch` run on main
+    still publishes; the build always runs regardless).
+  - Kept the existing 14-day artifact upload (per-run history) alongside the rolling release.
+- **Why `-<run_number>` and not `-build.N`**: the Windows MSI (WiX) bundler accepts only a **single
+  numeric** semver pre-release identifier (Tauri docs); `build.42` (non-numeric, two identifiers) would
+  break the `.msi` build, so the build number is a bare numeric pre-release (`0.1.0-42`).
+- **Evidence**: YAML parses (1 job / 10 steps / `contents: write`); all `bash` blocks pass `bash -n`;
+  version-patch logic dry-run against the real config files preserves all fields and yields a semver-shaped,
+  numeric-only-prerelease `0.1.0-42`. Live GitHub Actions run verified post-push (see below).
+
 ## 2026-06-24 — Feature: lazygit-style Files & Git panel (multi-panel, keyboard-driven, full write actions)
 - **Request**: checking git status / file tree / file content / diff in the old panel was slow and
   inconvenient (four tabs, one view at a time, all mouse-driven). Make it feel like **lazygit**, and (chosen

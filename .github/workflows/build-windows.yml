@@ -3,6 +3,15 @@ name: Build Windows
 # Builds the Windows installer (.exe / .msi) on a cloud windows-latest runner so
 # you can DOWNLOAD a ready-to-run executable without installing Rust/MSVC/Node or
 # compiling locally. Also serves as the first real Windows compile of the app.
+#
+# On every push to main it ALSO publishes a rolling "latest" pre-release on GitHub
+# Releases: the single `latest` release+tag is overwritten each push with the newest
+# installers, so there is always one always-current download link. The version is
+# derived automatically as <base>-<run_number> (e.g. 0.1.0-42), where <base> comes
+# from tauri.conf.json and <run_number> is the monotonic GitHub Actions run number.
+# The build number is a numeric-only semver pre-release identifier, which is the only
+# form the Windows MSI (WiX) bundler accepts. To start a new version line, bump the
+# base version in tauri.conf.json / package.json (e.g. 0.1.0 -> 0.2.0).
 
 on:
   workflow_dispatch: {}
@@ -11,6 +20,10 @@ on:
     paths-ignore:
       - "**/*.md"
       - ".omc/**"
+
+# Needed so the built-in GITHUB_TOKEN can create/replace the "latest" release + tag.
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -32,6 +45,20 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Compute rolling version
+        shell: bash
+        run: |
+          BASE=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          VERSION="${BASE}-${{ github.run_number }}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Computed rolling version: $VERSION"
+
+      - name: Sync version into config (CI only, not committed)
+        shell: bash
+        run: |
+          node -e "const fs=require('fs');for(const f of ['src-tauri/tauri.conf.json','package.json']){const j=JSON.parse(fs.readFileSync(f));j.version=process.env.VERSION;fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n');}"
+          echo "Patched tauri.conf.json & package.json to $VERSION"
+
       - name: Install frontend dependencies
         run: npm install
 
@@ -47,3 +74,21 @@ jobs:
             src-tauri/target/release/bundle/msi/*.msi
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish rolling "latest" pre-release
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Remove the previous rolling release and its tag (ignored on the first run).
+          gh release delete latest --yes --cleanup-tag 2>/dev/null || true
+          # Recreate the pre-release, moving the 'latest' tag to this commit and
+          # attaching the freshly built installers.
+          gh release create latest \
+            --title "Latest build ($VERSION)" \
+            --notes "Rolling Windows build for \`$VERSION\` from commit ${GITHUB_SHA:0:7}. Auto-published by CI on every push to main." \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            src-tauri/target/release/bundle/nsis/*.exe \
+            src-tauri/target/release/bundle/msi/*.msi

@@ -11,6 +11,15 @@
 - [x] Ported pure logic with tests: `PaneLayout`, tmux command builders, tmux-id slug, host-key TOFU (37 tests green).
 - [x] Living docs + plan; git repo pushed.
 
+## CI / distribution
+- [x] **Rolling `latest` release** — `.github/workflows/build-windows.yml` publishes a rolling `latest`
+  GitHub pre-release (Windows `.exe`+`.msi`) on every push to main; version auto-synced as
+  `<base>-<run_number>` (e.g. `0.1.0-42`), 14-day per-run artifact kept alongside. (2026-07-09)
+  - [ ] **Verify first live run** — confirm the Actions run is green and the `latest` release has both
+    installers attached; then download-test the installer on Windows.
+  - [ ] **New version line** — when cutting `0.2.x`, bump the base version in `tauri.conf.json` +
+    `package.json` (the run-number suffix is appended automatically in CI).
+
 ## P0 — make it a real SSH terminal
 - [x] **W1** — russh connect → `check_server_key` TOFU (ported `hostkey` verifier wired) → publickey + password + multi-round keyboard-interactive auth. OpenSSH key import (ed25519, incl. passphrase). `Config.keepalive_interval` (15s). `SshSession` behind the unified async `Session` trait; one owning task per connection (bounded mpsc). In-process russh fixture + 13 tests (50 total green). No C toolchain (`cargo tree` clean).
   - [ ] **W1 follow-up** — exercise MFA against a real keyboard-interactive server (manual gate); rsa/passphrase import paths beyond ed25519.
