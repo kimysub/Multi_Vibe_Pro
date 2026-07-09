@@ -2,6 +2,29 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-10 — Feature: Files & Git panel "copy absolute path" (`y`)
+- **Request**: it'd be useful to copy a path from the Files panel.
+- **Decisions** (via `/plan`): copy the **absolute path only**, bound to **`y`** (vim yank; the key was
+  free); write through the **Tauri `clipboard-manager` plugin** with a `navigator.clipboard` fallback for the
+  plain-browser (`npm run dev`, no backend) mode.
+- **What · why**:
+  - `src/filepanel/filePanel.ts`: new `case "y"` in the root keydown switch → `copySelectedPath()`, which
+    resolves the selected row's absolute path via `resolveRowPath()` — `joinPath(cwd, name)` for Files
+    rows (file/dir), `resolveAgainstCwd(entry.path)` for Status rows (git gives repo-relative). Rows with no
+    filesystem path (`..`, branch, commit, stash) are a graceful no-op logging `no path for this item`.
+    Feedback reuses the existing footer command-log (`copied <path>` / `clipboard unavailable`); added a
+    `HELP` entry and a footer-hint token — no new UI.
+  - `src/ipc.ts`: new `clipboardWriteText(text): Promise<boolean>` — uses the plugin `writeText` when
+    `isTauriAvailable()`, else `navigator.clipboard`, else returns false. Never throws (mirrors the existing
+    backend-optional wrapper pattern), so callers surface the boolean as user feedback.
+  - Plugin wiring: `@tauri-apps/plugin-clipboard-manager` (npm) + `tauri-plugin-clipboard-manager = "2"`
+    (Cargo) + `.plugin(tauri_plugin_clipboard_manager::init())` (`lib.rs`) + `clipboard-manager:allow-write-text`
+    (`capabilities/default.json`). First clipboard use in the app.
+- **Evidence**: `npm run build` (tsc typecheck + vite) clean; `npm run test:unit` 78/78 green;
+  `cd src-tauri && cargo check` exit 0 (`arboard` clipboard backend + the plugin compiled, `lib.rs`
+  registration valid). Runtime clipboard write per transport is browser-verifiable for the fallback path;
+  the plugin path is exercised in the packaged app.
+
 ## 2026-07-09 — CI: publish a rolling "latest" GitHub pre-release on every main push
 - **Request**: the Windows build workflow already produced installers but only as a 14-day workflow
   artifact. Extend it so that after the build it also uploads the version to GitHub Releases.

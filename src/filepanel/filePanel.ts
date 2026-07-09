@@ -45,6 +45,7 @@ import {
   gitShow,
   gitPush,
   gitPull,
+  clipboardWriteText,
   type DirEntry,
 } from "../ipc";
 import {
@@ -233,7 +234,7 @@ export class FilePanel {
       el(
         "div",
         "lg-hints",
-        "j/k move · ⇥ section · space stage · c commit · d discard · b branch · s stash · p/P pull/push · ? help",
+        "j/k move · ⇥ section · space stage · c commit · d discard · b branch · s stash · p/P pull/push · y copy path · ? help",
       ),
     );
 
@@ -863,6 +864,10 @@ export class FilePanel {
         e.preventDefault();
         void this.runGit(() => gitPush(this.context!.target), "push");
         return;
+      case "y":
+        e.preventDefault();
+        void this.copySelectedPath();
+        return;
       default:
         return;
     }
@@ -1193,6 +1198,28 @@ export class FilePanel {
     if (isAbsolute(path, posix)) return path;
     return joinPath(ctx.target.cwd, path, posix);
   }
+
+  /** Absolute path for a row, or null when the row has no filesystem path. */
+  private resolveRowPath(row: Row): string | null {
+    const ctx = this.context;
+    if (!ctx) return null;
+    if (row.entry) return this.resolveAgainstCwd(row.entry.path); // Status section (repo-relative)
+    if (row.dir) return joinPath(ctx.target.cwd, row.dir.name, this.isPosix()); // Files section (file/dir)
+    return null; // up / branch / commit / stash — no filesystem path
+  }
+
+  /** Copy the selected row's absolute path to the clipboard (footer feedback). */
+  private async copySelectedPath(): Promise<void> {
+    const row = this.currentRow();
+    if (!row) return;
+    const path = this.resolveRowPath(row);
+    if (!path) {
+      this.log("no path for this item");
+      return;
+    }
+    const ok = await clipboardWriteText(path);
+    this.log(ok ? `copied ${path}` : "clipboard unavailable", !ok);
+  }
 }
 
 /** The keyboard reference shown by `?`. */
@@ -1210,6 +1237,7 @@ const HELP: ReadonlyArray<[string, string]> = [
   ["b", "create a new branch"],
   ["s", "stash all changes"],
   ["p / P", "pull / push"],
+  ["y", "copy absolute path (Files / Status)"],
   ["r", "refresh"],
   ["/", "filter the list"],
   ["? · Esc", "toggle this help · close / back"],

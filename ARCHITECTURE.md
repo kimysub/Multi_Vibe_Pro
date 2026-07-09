@@ -100,12 +100,17 @@ The right panel is a **lazygit-style** single screen, not a tab stack: a navigab
 LIST plus a LIVE main view (diff / file content / `git show`) that updates as the
 selection moves — no tab round-trips. Five sections (Status / Files / Branches /
 Commits / Stash) switch by `Tab` or `1`–`5`; it is keyboard-driven (j/k ↑↓, space
-stage, c commit, d discard, b branch, s stash, p/P pull/push, ⏎ open·checkout·
-apply, / filter, ? help). The keydown handler is bound to the panel ROOT, never
+stage, c commit, d discard, b branch, s stash, p/P pull/push, y copy-path, ⏎
+open·checkout·apply, / filter, ? help). The keydown handler is bound to the panel ROOT, never
 `window`, so a focused terminal keeps every key (typing in vim is never stolen);
 clicking the panel hands it the keyboard. `src/filepanel/filePanel.ts` is the
 component; `gitStatus.ts` (X/Y columns + staged/unstaged) and `gitRefs.ts`
-(branch/log/stash parsers) are the PURE, unit-tested models it renders.
+(branch/log/stash parsers) are the PURE, unit-tested models it renders. `y` copies
+the selected item's absolute path to the OS clipboard (`joinPath(cwd,name)` in Files,
+`resolveAgainstCwd(entry.path)` in Status; a no-op on rows without a path) via the
+`clipboard-manager` Tauri plugin — `clipboardWriteText` in `ipc.ts`, guarded by
+`isTauriAvailable()` with a `navigator.clipboard` browser fallback, capability
+`clipboard-manager:allow-write-text`.
 
 It works for the focused pane on every transport. A `FileTarget` union
 (`commands::FileTarget` ≙ TS `filepanel/target.ts`) selects the runtime:

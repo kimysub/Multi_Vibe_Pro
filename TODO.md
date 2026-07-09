@@ -58,6 +58,13 @@
 - [x] **ToDo → pane drag & drop** — sidebar ToDo rows are `draggable`; dropping one on a pane TYPES its text at that pane's prompt (no Enter — type-only, never auto-runs) and PINS it at the pane top (`.pane-pins`, persistent — cleared when the ToDo is marked done/deleted in the sidebar via `workstation.unpinTodoEverywhere`). Requires `dragDropEnabled:false` in tauri.conf.json (Tauri swallows HTML5 DnD otherwise). Drop targets the pane under the cursor (bound in `adoptPane`, not the focused pane); capture-phase `drop`/`dragover` + `preventDefault` so xterm's hidden textarea can't swallow it. Pure payload/normalize in `src/ui/todoDrag.ts` (7 TS tests; npm 70 green, tsc+vite clean).
   - [ ] **on-device gate (Windows app)** — confirm a live session receives the typed text with the cursor left at end-of-line (no Enter). DnD/badge/highlight themselves are browser-verifiable.
 
+- [x] **Files panel → copy absolute path (`y`)** — `y` copies the selected item's absolute path to the OS
+  clipboard: `joinPath(cwd,name)` for Files rows (file/dir), `resolveAgainstCwd(entry.path)` for Status rows;
+  a graceful no-op on `..`/branch/commit/stash. Uses the new `clipboard-manager` Tauri plugin
+  (`clipboardWriteText` in `ipc.ts`, `isTauriAvailable()`-guarded with a `navigator.clipboard` browser
+  fallback; capability `clipboard-manager:allow-write-text`); footer command-log feedback, HELP + hint
+  updated. `npm run build` + 78 TS tests green; `cargo check` exit 0. (2026-07-10)
+
 ## P3 — ship it
 - [ ] **W8** — packaging: NSIS installer, code-signing decision (Azure Trusted Signing vs SmartScreen warning), updater minisign keys; CSP; bundle D2Coding; **validate Hangul/CJK on a physical Windows machine** (on-device only).
 
