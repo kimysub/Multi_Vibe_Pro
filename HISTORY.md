@@ -22,9 +22,14 @@
 - **Why `-<run_number>` and not `-build.N`**: the Windows MSI (WiX) bundler accepts only a **single
   numeric** semver pre-release identifier (Tauri docs); `build.42` (non-numeric, two identifiers) would
   break the `.msi` build, so the build number is a bare numeric pre-release (`0.1.0-42`).
-- **Evidence**: YAML parses (1 job / 10 steps / `contents: write`); all `bash` blocks pass `bash -n`;
-  version-patch logic dry-run against the real config files preserves all fields and yields a semver-shaped,
-  numeric-only-prerelease `0.1.0-42`. Live GitHub Actions run verified post-push (see below).
+- **Evidence**: YAML parses; all `bash` blocks pass `bash -n`; version-patch dry-run against the real
+  config files preserves all fields and yields a numeric-only-prerelease version. **Live run `29000625210`
+  went green** and published the `latest` pre-release with both `Multi.Vibe.Pro_0.1.0-17_x64-setup.exe`
+  and `..._en-US.msi` attached (the MSI proving the numeric-only prerelease version is WiX-valid).
+- **Hardening (architect review, APPROVED-WITH-NITS)**: added a workflow-level `concurrency` group with
+  `cancel-in-progress: true` so rapid successive pushes can't interleave the release delete/recreate and
+  pin `latest` to a stale commit; added `git push origin :refs/tags/latest || true` before create so a
+  cancelled run can't orphan the tag. Second run then also exercised the rolling-overwrite path.
 
 ## 2026-06-24 — Feature: lazygit-style Files & Git panel (multi-panel, keyboard-driven, full write actions)
 - **Request**: checking git status / file tree / file content / diff in the old panel was slow and

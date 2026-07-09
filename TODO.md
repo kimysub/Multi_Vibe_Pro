@@ -15,8 +15,10 @@
 - [x] **Rolling `latest` release** — `.github/workflows/build-windows.yml` publishes a rolling `latest`
   GitHub pre-release (Windows `.exe`+`.msi`) on every push to main; version auto-synced as
   `<base>-<run_number>` (e.g. `0.1.0-42`), 14-day per-run artifact kept alongside. (2026-07-09)
-  - [ ] **Verify first live run** — confirm the Actions run is green and the `latest` release has both
-    installers attached; then download-test the installer on Windows.
+  - [x] **Verify first live run** — run `29000625210` green; `latest` pre-release published with both
+    `Multi.Vibe.Pro_0.1.0-17_x64-setup.exe` + `..._en-US.msi` attached (2026-07-09). MSI built fine with the
+    numeric-only prerelease version.
+    - [ ] **Windows download-test** (manual gate) — install/run the published `.exe`/`.msi` on a real Windows box.
   - [ ] **New version line** — when cutting `0.2.x`, bump the base version in `tauri.conf.json` +
     `package.json` (the run-number suffix is appended automatically in CI).
 
