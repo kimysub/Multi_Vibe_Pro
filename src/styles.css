@@ -5,6 +5,26 @@
   color-scheme: dark;
 }
 
+/* Bundled D2Coding (NAVER, SIL OFL 1.1 — public/fonts/): the terminal's primary
+   face. Bundling removes the OS-install dependency — when the family was missing,
+   xterm measured cells against a fallback font and a late swap smudged glyphs.
+   main.ts gates the first terminal on these faces being loaded. */
+@font-face {
+  font-family: "D2Coding";
+  src: url("/fonts/D2Coding.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "D2Coding";
+  src: url("/fonts/D2CodingBold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}
+
 html,
 body {
   margin: 0;
@@ -558,15 +578,49 @@ body {
   padding-bottom: 4px;
 }
 
+/* Project-list drag-to-reorder: insertion line above/below the hovered row. */
+.project-row.drop-before {
+  box-shadow: 0 -2px 0 0 #3b82f6;
+}
+
+.project-row.drop-after {
+  box-shadow: 0 2px 0 0 #3b82f6;
+}
+
 /* Draggable divider between a split's children. */
 .divider {
   position: absolute;
   background-color: #2b2b2b;
   z-index: 10;
+  touch-action: none;
+}
+
+/* Widen the grab target past the 6px visual band (the look is unchanged). */
+.divider::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
 }
 
 .divider:hover {
   background-color: #3b82f6;
+}
+
+/* While a divider drag is live (Workstation.attachDividerDrag): keep the resize
+   cursor everywhere the pointer goes and stop the terminals under it from
+   selecting text mid-drag. */
+body.divider-dragging-horizontal,
+body.divider-dragging-horizontal * {
+  cursor: col-resize !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.divider-dragging-vertical,
+body.divider-dragging-vertical * {
+  cursor: row-resize !important;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .divider-horizontal {

@@ -114,6 +114,22 @@ export function removeProject(catalog: Catalog, projectId: string): Catalog {
   return { projects: catalog.projects.filter((p) => p.id !== projectId) };
 }
 
+/**
+ * Move a project to `toIndex` — its FINAL resting index in the returned array,
+ * clamped to the valid range. PURE — returns a new catalog; an unknown id is a
+ * no-op. Array order IS the persisted display order (and `projects[0]` is the
+ * launch default), so this is the whole reorder model.
+ */
+export function moveProject(catalog: Catalog, projectId: string, toIndex: number): Catalog {
+  const from = catalog.projects.findIndex((p) => p.id === projectId);
+  if (from === -1) return catalog;
+  const projects = [...catalog.projects];
+  const [moved] = projects.splice(from, 1);
+  const clamped = Math.max(0, Math.min(toIndex, projects.length));
+  projects.splice(clamped, 0, moved);
+  return { projects };
+}
+
 /** Set a project's working directory (trimmed). PURE — returns a new project.
  *  An empty/whitespace value clears it (back to the host default). */
 export function setWorkingDir(project: Project, dir: string): Project {
@@ -126,6 +142,46 @@ export function renameProject(project: Project, newName: string): Project {
   const trimmed = newName.trim();
   if (trimmed === "") return project;
   return { ...project, name: trimmed };
+}
+
+/** The editable connection fields for a full project edit. A field left
+ *  `undefined` keeps the project's current value (the local form omits the SSH
+ *  fields and vice versa). */
+export interface ProjectEdits {
+  name: string;
+  rootDirectory: string;
+  /** Local shell tag (`""` = host default). undefined = keep. */
+  shell?: string;
+  host?: string;
+  port?: number;
+  username?: string;
+}
+
+/**
+ * Apply a full "edit" to a project's connection config. PURE — returns a new
+ * project. Only the connection fields change; `id`/`kind`/`sessions`/`todos`/
+ * `pane_layout`/`focused_session_id` are PRESERVED (an edit retunes the
+ * connection — it never resets the workspace, unlike duplicate). A blank name
+ * falls back the same way the create forms do (host for ssh, shell label for
+ * local). Live panes are untouched: the new config applies to NEW sessions via
+ * the store lookup in `spawnFor`.
+ */
+export function editProject(project: Project, edits: ProjectEdits): Project {
+  const shell = edits.shell !== undefined ? edits.shell.trim() : project.shell ?? "";
+  const host = edits.host !== undefined ? edits.host.trim() : project.host;
+  const port = edits.port !== undefined ? edits.port : project.port;
+  const username = edits.username !== undefined ? edits.username.trim() : project.username;
+  const isLocal = project.kind === "local" || !host;
+  const fallback = isLocal ? localShellLabel(shell) : host;
+  return {
+    ...project,
+    name: edits.name.trim() || fallback,
+    shell,
+    host,
+    port,
+    username,
+    root_directory: edits.rootDirectory.trim(),
+  };
 }
 
 /**

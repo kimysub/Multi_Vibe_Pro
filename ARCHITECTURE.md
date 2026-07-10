@@ -78,6 +78,12 @@ boundary).
 - **xterm.js owns IME** — the browser composition path handles Hangul/CJK, which
   removes the Mac app's hardest-won `composeForWire` layer (validate on real
   hardware in W8 regardless).
+- **Fonts are bundled + atlas hygiene** — D2Coding (regular/bold, OFL) ships in
+  `public/fonts/` via `@font-face`; `main.ts` gates the first terminal on the
+  faces loading (2s-capped race) so xterm never measures cells against a fallback
+  family, and each pane watches `devicePixelRatio` (re-armed `matchMedia`
+  listener) to rebuild the WebGL glyph atlas after a display/zoom change — the
+  three glyph-smudge vectors closed in one pass (2026-07-10).
 - **Tauri `Channel`, not events** — events are JSON-only and not built for
   throughput; one `Channel` per pane carries coalesced byte batches.
 - **Output coalescing + (W0) flow control** — WebView2 binary IPC is the slow

@@ -107,6 +107,8 @@ export class Pane {
    *  or if WebGL was unavailable at startup). Used to guard `clearTextureAtlas`. */
   private webgl: WebglAddon | null = null;
   private webglLost = false;
+  /** Unsubscribe for the devicePixelRatio watcher (null after dispose). */
+  private disposeDprWatch: (() => void) | null = null;
 
   constructor(
     sessionId: string,
@@ -205,6 +207,12 @@ export class Pane {
       }
     });
     this.observer.observe(container);
+
+    // A devicePixelRatio change (window moved to a different-DPI display, OS
+    // zoom) leaves the glyph texture atlas rasterized at the OLD ratio — glyphs
+    // render scaled/blurry until it is rebuilt. Refit: fit + clearTextureAtlas
+    // + full refresh (repaintAfterFit).
+    this.disposeDprWatch = watchDpr(() => this.refit());
   }
 
   /** After a fit, the WebGL texture atlas can desync (xterm renders black cells
@@ -472,6 +480,8 @@ export class Pane {
   dispose(): void {
     this.closed = true; // unify the inactive flag so any deferred refit/recover no-ops
     this.observer.disconnect();
+    this.disposeDprWatch?.();
+    this.disposeDprWatch = null;
     if (this.backendId !== null) {
       void invoke("close", { id: this.backendId });
       this.backendId = null;
@@ -486,4 +496,27 @@ export class Pane {
     this.webgl = null;
     this.term.dispose();
   }
+}
+
+/** Invoke `cb` whenever the devicePixelRatio changes (display move / OS zoom).
+ *  `matchMedia("(resolution: Xdppx)")` fires exactly once when the DPR leaves X,
+ *  so the subscription re-arms against the NEW ratio after every hit. Returns an
+ *  unsubscribe. */
+function watchDpr(cb: () => void): () => void {
+  let mql: MediaQueryList | null = null;
+  let disposed = false;
+  const onChange = (): void => {
+    if (disposed) return;
+    cb();
+    arm();
+  };
+  const arm = (): void => {
+    mql = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    mql.addEventListener("change", onChange, { once: true });
+  };
+  arm();
+  return () => {
+    disposed = true;
+    mql?.removeEventListener("change", onChange);
+  };
 }

@@ -7,7 +7,7 @@
 // graceful, never-throwing saveCatalog persistence.
 
 import { Catalog, Project, saveCatalog } from "../ipc";
-import { addProject, replaceProject, removeProject } from "./projectMutations";
+import { addProject, replaceProject, removeProject, moveProject } from "./projectMutations";
 
 export {
   makeProject,
@@ -17,16 +17,18 @@ export {
   addProject,
   replaceProject,
   removeProject,
+  moveProject,
   setWorkingDir,
   renameProject,
   duplicateProject,
+  editProject,
   reconcileArrangementIntoProject,
   addTodo,
   toggleTodo,
   deleteTodo,
   projectTodos,
 } from "./projectMutations";
-export type { NewConnectionInput, NewLocalInput } from "./projectMutations";
+export type { NewConnectionInput, NewLocalInput, ProjectEdits } from "./projectMutations";
 
 /**
  * Mutable holder for the loaded catalog + the currently-selected project.
@@ -74,6 +76,13 @@ export class CatalogStore {
   /** Replace a project in place and persist (does not change selection). */
   updateProject(project: Project): void {
     this.catalog = replaceProject(this.catalog, project);
+    this.save();
+  }
+
+  /** Move a project to a new list position and persist (selection unchanged —
+   *  it is id-keyed, so reordering never re-points it). */
+  moveProject(id: string, toIndex: number): void {
+    this.catalog = moveProject(this.catalog, id, toIndex);
     this.save();
   }
 

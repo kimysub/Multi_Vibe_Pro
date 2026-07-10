@@ -58,6 +58,16 @@
 - [x] **ToDo → pane drag & drop** — sidebar ToDo rows are `draggable`; dropping one on a pane TYPES its text at that pane's prompt (no Enter — type-only, never auto-runs) and PINS it at the pane top (`.pane-pins`, persistent — cleared when the ToDo is marked done/deleted in the sidebar via `workstation.unpinTodoEverywhere`). Requires `dragDropEnabled:false` in tauri.conf.json (Tauri swallows HTML5 DnD otherwise). Drop targets the pane under the cursor (bound in `adoptPane`, not the focused pane); capture-phase `drop`/`dragover` + `preventDefault` so xterm's hidden textarea can't swallow it. Pure payload/normalize in `src/ui/todoDrag.ts` (7 TS tests; npm 70 green, tsc+vite clean).
   - [ ] **on-device gate (Windows app)** — confirm a live session receives the typed text with the cursor left at end-of-line (no Enter). DnD/badge/highlight themselves are browser-verifiable.
 
+- [x] **Four UX fixes (2026-07-10)** — ① pane divider drag FIXED (listeners moved to `window` — relayout
+  recreates dividers mid-drag and killed element-bound listeners after one tick; + drag cursor/user-select
+  pinning, ±2px grab area); ② font smudging: bundled D2Coding (OFL) + `@font-face` + boot-time
+  `fontsReadyGate` + per-pane `watchDpr` → atlas rebuild on display/zoom change; ③ project list
+  drag-to-reorder (pure `moveProject` + HTML5 DnD, order = persisted array order); ④ project "Edit…"
+  (pre-filled create forms, workspace-preserving `editProject`, blank SSH creds = keep). Evidence:
+  build clean, 88/88 unit tests, Playwright browser run 9/9 (continuous divider resize proven).
+  - [ ] **on-device gate (Windows app)** — real-monitor DPR-change smudge check (browser zoom ≠ true
+    display switch) + WebView2 HTML5-DnD reorder sanity; D2Coding render vs the old OS-installed path.
+
 - [x] **Files panel → copy absolute path (`y`)** — `y` copies the selected item's absolute path to the OS
   clipboard: `joinPath(cwd,name)` for Files rows (file/dir), `resolveAgainstCwd(entry.path)` for Status rows;
   a graceful no-op on `..`/branch/commit/stash. Uses the new `clipboard-manager` Tauri plugin
@@ -66,7 +76,7 @@
   updated. `npm run build` + 78 TS tests green; `cargo check` exit 0. (2026-07-10)
 
 ## P3 — ship it
-- [ ] **W8** — packaging: NSIS installer, code-signing decision (Azure Trusted Signing vs SmartScreen warning), updater minisign keys; CSP; bundle D2Coding; **validate Hangul/CJK on a physical Windows machine** (on-device only).
+- [ ] **W8** — packaging: NSIS installer, code-signing decision (Azure Trusted Signing vs SmartScreen warning), updater minisign keys; CSP; ~~bundle D2Coding~~ (done 2026-07-10, font-smudge fix); **validate Hangul/CJK on a physical Windows machine** (on-device only).
 
 ## Later / out of v1
 - [ ] Cross-device sync (non-CloudKit). TPM-backed non-exportable keys (CNG/NCrypt via `auth::Signer`). Linux/macOS release builds.

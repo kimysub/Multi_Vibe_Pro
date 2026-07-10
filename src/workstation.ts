@@ -301,9 +301,15 @@ export class Workstation {
   private attachDividerDrag(el: HTMLElement, handle: DividerHandle): void {
     const onPointerDown = (downEvent: PointerEvent) => {
       downEvent.preventDefault();
-      el.setPointerCapture(downEvent.pointerId);
       const startPos = handle.axis === "horizontal" ? downEvent.clientX : downEvent.clientY;
       const startFirstSpan = handle.firstSpan;
+
+      // Listeners go on WINDOW, not the divider element: every relayout() during
+      // the drag recreates the dividers (renderDividers removes `el`), so listeners
+      // bound to `el` died after the FIRST move tick — the drag looked inert. The
+      // start-of-drag handle stays valid for the whole gesture (bounds don't change
+      // mid-drag), matching the file-panel resizer pattern (filePanel.installResizer).
+      document.body.classList.add(`divider-dragging-${handle.axis}`);
 
       const onMove = (moveEvent: PointerEvent) => {
         const pos = handle.axis === "horizontal" ? moveEvent.clientX : moveEvent.clientY;
@@ -312,14 +318,16 @@ export class Workstation {
         this.layout = updatingFraction(this.layout, handle.path, fraction);
         this.relayout();
       };
-      const onUp = (upEvent: PointerEvent) => {
-        el.releasePointerCapture(upEvent.pointerId);
-        el.removeEventListener("pointermove", onMove);
-        el.removeEventListener("pointerup", onUp);
+      const onEnd = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onEnd);
+        window.removeEventListener("pointercancel", onEnd);
+        document.body.classList.remove(`divider-dragging-${handle.axis}`);
         this.persistNow();
       };
-      el.addEventListener("pointermove", onMove);
-      el.addEventListener("pointerup", onUp);
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onEnd);
+      window.addEventListener("pointercancel", onEnd);
     };
     el.addEventListener("pointerdown", onPointerDown);
   }

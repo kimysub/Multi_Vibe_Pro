@@ -22,6 +22,7 @@ import {
   setWorkingDir,
   renameProject,
   duplicateProject,
+  editProject,
   addTodo,
   toggleTodo,
   deleteTodo,
@@ -66,11 +67,18 @@ const LOCAL_SHELL_TAG: Partial<Record<CreateType, string>> = {
   cmd: "cmd",
 };
 
-/** The creation flow's state: closed, picking a type, or filling a form. */
+/** The creation flow's state: closed, picking a type, or filling a form.
+ *  `editingId` re-targets the form at an EXISTING project (the "Edit…" action):
+ *  fields pre-fill and submit updates in place instead of creating. */
 type CreateState =
   | { phase: "closed" }
   | { phase: "pick" }
-  | { phase: "form"; type: CreateType };
+  | { phase: "form"; type: CreateType; editingId?: string };
+
+/** Drag payload MIME for project-list reordering (project id). A dedicated type
+ *  keeps it disjoint from the ToDo drag: panes ignore it (they gate on the ToDo
+ *  MIME) and the reorder handlers ignore ToDo drags. */
+const PROJECT_DND_MIME = "application/x-mvp-project";
 
 /** Build a small element with class + text. */
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -94,6 +102,8 @@ export class Sidebar {
   private create: CreateState = { phase: "closed" };
   /** Id of the project whose "⋯" actions menu is open (null = none). */
   private openMenuProjectId: string | null = null;
+  /** Id of the project row being dragged for reorder (null = no drag live). */
+  private dragProjectId: string | null = null;
 
   constructor(root: HTMLElement, store: CatalogStore, workstation: SidebarWorkstation) {
     this.root = root;
@@ -134,10 +144,15 @@ export class Sidebar {
     if (this.create.phase === "pick") {
       section.append(this.renderTypePicker());
     } else if (this.create.phase === "form") {
+      // Re-resolve the edited project LIVE (the store may have replaced it since
+      // the flow opened); a deleted-meanwhile id degrades to create mode.
+      const editing = this.create.editingId
+        ? (this.store.project(this.create.editingId) ?? undefined)
+        : undefined;
       section.append(
         this.create.type === "ssh"
-          ? this.renderSshForm()
-          : this.renderLocalForm(this.create.type),
+          ? this.renderSshForm(editing)
+          : this.renderLocalForm(this.create.type, editing),
       );
     }
     return section;
@@ -190,7 +205,7 @@ export class Sidebar {
     return back;
   }
 
-  private renderLocalForm(type: CreateType): HTMLElement {
+  private renderLocalForm(type: CreateType, existing?: Project): HTMLElement {
     const shellTag = LOCAL_SHELL_TAG[type] ?? "";
     const titles: Partial<Record<CreateType, string>> = {
       powershell: "Local PowerShell",
@@ -199,22 +214,71 @@ export class Sidebar {
       cmd: "Local Command Prompt",
     };
     const block = el("div", "sidebar-block local-form");
-    block.append(el("div", "sidebar-section-title", titles[type] ?? "Local shell"));
+    block.append(
+      el(
+        "div",
+        "sidebar-section-title",
+        existing ? `Edit — ${existing.name}` : (titles[type] ?? "Local shell"),
+      ),
+    );
 
     const form = el("form", "connection-form");
-    const name = this.textField(form, "name", "Name (optional)", "");
-    const rootDir = this.textField(form, "rootDir", "Working dir (optional)", "");
+    const name = this.textField(form, "name", "Name (optional)", existing?.name ?? "");
+    const rootDir = this.textField(
+      form,
+      "rootDir",
+      "Working dir (optional)",
+      existing?.root_directory ?? "",
+    );
 
-    const create = el("button", "sidebar-button connect", "Create");
+    // Edit mode exposes the shell tag (creation derives it from the picked type).
+    let shellSelect: HTMLSelectElement | null = null;
+    if (existing) {
+      const row = el("div", "field shell-field");
+      row.append(el("label", "field-label", "Shell"));
+      shellSelect = el("select", "auth-select");
+      for (const [value, text] of [
+        ["", "Host default"],
+        ["powershell", "PowerShell"],
+        ["pwsh", "PowerShell 7"],
+        ["wsl", "WSL"],
+        ["cmd", "Command Prompt"],
+      ] as const) {
+        const opt = el("option", undefined, text);
+        opt.value = value;
+        shellSelect.append(opt);
+      }
+      shellSelect.value = existing.shell ?? "";
+      row.append(shellSelect);
+      form.append(row);
+    }
+
+    const create = el("button", "sidebar-button connect", existing ? "Save" : "Create");
     create.type = "submit";
     form.append(create);
 
     const actions = el("div", "create-actions");
-    actions.append(this.backButton(), this.cancelButton());
+    if (!existing) actions.append(this.backButton()); // "← Back" targets the CREATE picker
+    actions.append(this.cancelButton());
     form.append(actions);
 
     form.addEventListener("submit", (e) => {
       e.preventDefault();
+      if (existing) {
+        // Edit in place: connection fields only — sessions/todos/layout survive
+        // (editProject), and NEW panes pick the config up via spawnFor's live
+        // store lookup. Live panes keep their current shell (never torn down).
+        this.store.mutateProject(existing.id, (p) =>
+          editProject(p, {
+            name: name.value,
+            rootDirectory: rootDir.value,
+            shell: shellSelect?.value ?? existing.shell,
+          }),
+        );
+        this.create = { phase: "closed" };
+        this.render();
+        return;
+      }
       const project = makeLocalProject({
         name: name.value,
         shell: shellTag,
@@ -232,18 +296,25 @@ export class Sidebar {
     return block;
   }
 
-  private renderSshForm(): HTMLElement {
+  private renderSshForm(existing?: Project): HTMLElement {
     const block = el("div", "sidebar-block ssh-form");
-    block.append(el("div", "sidebar-section-title", "SSH connection"));
+    block.append(
+      el("div", "sidebar-section-title", existing ? `Edit — ${existing.name}` : "SSH connection"),
+    );
 
     const form = el("form", "connection-form");
 
-    const name = this.textField(form, "name", "Name (optional)", "");
-    const host = this.textField(form, "host", "Host", "");
-    const port = this.textField(form, "port", "Port", "22");
+    const name = this.textField(form, "name", "Name (optional)", existing?.name ?? "");
+    const host = this.textField(form, "host", "Host", existing?.host ?? "");
+    const port = this.textField(form, "port", "Port", existing ? String(existing.port) : "22");
     port.type = "number";
-    const username = this.textField(form, "username", "Username", "");
-    const rootDir = this.textField(form, "rootDir", "Working dir (optional)", "");
+    const username = this.textField(form, "username", "Username", existing?.username ?? "");
+    const rootDir = this.textField(
+      form,
+      "rootDir",
+      "Working dir (optional)",
+      existing?.root_directory ?? "",
+    );
 
     // Auth selector: password OR key.
     const authRow = el("div", "field auth-method");
@@ -260,11 +331,12 @@ export class Sidebar {
     authRow.append(authLabel, authSelect);
     form.append(authRow);
 
-    // Password field.
+    // Password field. In edit mode blank credentials mean "keep the current
+    // in-memory auth" (secrets never persist, so there is nothing to pre-fill).
     const passwordField = el("div", "field auth-password");
     const password = el("input", "field-input");
     password.type = "password";
-    password.placeholder = "Password";
+    password.placeholder = existing ? "Password (blank = keep current)" : "Password";
     passwordField.append(el("label", "field-label", "Password"), password);
 
     // Key fields (PEM + optional passphrase).
@@ -290,12 +362,13 @@ export class Sidebar {
     error.hidden = true;
     form.append(error);
 
-    const connect = el("button", "sidebar-button connect", "Connect");
+    const connect = el("button", "sidebar-button connect", existing ? "Save" : "Connect");
     connect.type = "submit";
     form.append(connect);
 
     const actions = el("div", "create-actions");
-    actions.append(this.backButton(), this.cancelButton());
+    if (!existing) actions.append(this.backButton()); // "← Back" targets the CREATE picker
+    actions.append(this.cancelButton());
     form.append(actions);
 
     form.addEventListener("submit", (e) => {
@@ -317,6 +390,28 @@ export class Sidebar {
               ...(passphrase.value ? { passphrase: passphrase.value } : {}),
             }
           : { method: "password", password: password.value };
+
+      if (existing) {
+        // Edit in place: sessions/todos/layout survive (editProject). Blank
+        // credentials keep the current in-memory auth; entering new ones
+        // replaces it (used by the NEXT spawned session — live panes are
+        // never torn down by an edit).
+        this.store.mutateProject(existing.id, (p) =>
+          editProject(p, {
+            name: name.value,
+            rootDirectory: rootDir.value,
+            host: hostValue,
+            port: Number.isFinite(portValue) && portValue > 0 ? portValue : 22,
+            username: userValue,
+          }),
+        );
+        const authProvided =
+          authSelect.value === "key" ? pem.value.trim() !== "" : password.value !== "";
+        if (authProvided) this.authByProject.set(existing.id, auth);
+        this.create = { phase: "closed" };
+        this.render();
+        return;
+      }
 
       const project = makeProject({
         name: name.value,
@@ -359,6 +454,60 @@ export class Sidebar {
   private renderProjectRow(project: Project): HTMLElement {
     const item = el("li", "project-row");
     if (project.id === this.store.selectedProjectId) item.classList.add("selected");
+
+    // Drag-to-reorder (HTML5 DnD, same machinery as the ToDo drag — needs
+    // tauri.conf's dragDropEnabled:false). The row is the drag source AND a drop
+    // target; the pointer's row half picks before/after. Plain clicks are
+    // untouched (dragstart only fires on an actual drag gesture), and ToDo drags
+    // are ignored (they never set dragProjectId / the project MIME).
+    item.draggable = true;
+    item.addEventListener("dragstart", (e) => {
+      // A drag from the ⋯ menu (trigger or popover) is never a reorder — kill it
+      // so a sloppy menu click can't pick the row up. The main project button
+      // stays draggable: it IS the row surface users grab.
+      if (e.target instanceof HTMLElement && e.target.closest(".project-menu")) {
+        e.preventDefault();
+        return;
+      }
+      if (!e.dataTransfer) return;
+      this.dragProjectId = project.id;
+      e.dataTransfer.setData(PROJECT_DND_MIME, project.id);
+      e.dataTransfer.effectAllowed = "move";
+    });
+    item.addEventListener("dragend", () => {
+      this.dragProjectId = null;
+      this.clearDropMarkers();
+    });
+    const dropBefore = (e: DragEvent): boolean => {
+      const rect = item.getBoundingClientRect();
+      return e.clientY < rect.top + rect.height / 2;
+    };
+    item.addEventListener("dragover", (e) => {
+      if (this.dragProjectId === null || this.dragProjectId === project.id) return;
+      e.preventDefault(); // required to allow the drop
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      const before = dropBefore(e);
+      item.classList.toggle("drop-before", before);
+      item.classList.toggle("drop-after", !before);
+    });
+    item.addEventListener("dragleave", () => {
+      item.classList.remove("drop-before", "drop-after");
+    });
+    item.addEventListener("drop", (e) => {
+      const draggedId = e.dataTransfer?.getData(PROJECT_DND_MIME) || this.dragProjectId;
+      if (!draggedId || draggedId === project.id) return;
+      e.preventDefault();
+      // Insertion index over the CURRENT list, adjusted for the dragged row's
+      // own removal (moveProject takes the FINAL resting index).
+      const ids = this.store.projects.map((p) => p.id);
+      const from = ids.indexOf(draggedId);
+      let to = ids.indexOf(project.id) + (dropBefore(e) ? 0 : 1);
+      if (from !== -1 && from < to) to -= 1;
+      this.dragProjectId = null;
+      this.store.moveProject(draggedId, to);
+      this.render();
+    });
+
     const button = el("button", "project-button", project.name);
     const meta =
       project.kind === "local" || !project.host
@@ -387,6 +536,12 @@ export class Sidebar {
     menu.append(trigger);
     if (this.openMenuProjectId === project.id) {
       const popover = el("div", "project-menu-popover");
+      const edit = el("button", "project-menu-item", "Edit…");
+      edit.type = "button";
+      edit.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.openEdit(project);
+      });
       const rename = el("button", "project-menu-item", "Rename");
       rename.type = "button";
       rename.addEventListener("click", (e) => {
@@ -405,12 +560,36 @@ export class Sidebar {
         e.stopPropagation();
         this.confirmDelete(project);
       });
-      popover.append(rename, duplicate, remove);
+      popover.append(edit, rename, duplicate, remove);
       menu.append(popover);
     }
 
     item.append(button, menu);
     return item;
+  }
+
+  /** Clear every reorder drop marker (drag end / drop). */
+  private clearDropMarkers(): void {
+    this.root
+      .querySelectorAll(".drop-before, .drop-after")
+      .forEach((n) => n.classList.remove("drop-before", "drop-after"));
+  }
+
+  /** Open the full "Edit…" form for a project: the creation form, re-targeted
+   *  (pre-filled; submit updates in place). The form flavor follows the
+   *  project's kind — ssh → SSH form; local → local form (the concrete
+   *  CreateType only picks the create-mode title; edit mode shows a shell
+   *  select of its own). */
+  private openEdit(project: Project): void {
+    this.openMenuProjectId = null;
+    const isLocal = project.kind === "local" || !project.host;
+    const type: CreateType = isLocal
+      ? ((Object.entries(LOCAL_SHELL_TAG).find(
+          ([, tag]) => tag === project.shell,
+        )?.[0] as CreateType | undefined) ?? "powershell")
+      : "ssh";
+    this.create = { phase: "form", type, editingId: project.id };
+    this.render();
   }
 
   /** F3 — prompt for a new name, apply the pure `renameProject`, persist + re-render. */

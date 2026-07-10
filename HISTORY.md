@@ -2,6 +2,36 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-10 — Four UX fixes: pane-resize bug · project reorder · project Edit · font smudging
+- **Request**: (1) drag-reorder the Project list; (2) add a full "Edit" beyond rename/duplicate/delete;
+  (3) panes couldn't be resized by dragging; (4) occasional smudged/blurry terminal glyphs.
+- **(3) Divider drag was a real bug, root-caused** — `attachDividerDrag` bound `pointermove`/`pointerup`
+  to the divider ELEMENT, but the first move's `relayout()` → `renderDividers()` removes/recreates every
+  divider, killing the listeners after one tick (drag looked inert). Fix (`workstation.ts`): listeners on
+  `window` (the file-panel resizer pattern) + `pointercancel`, and a `body.divider-dragging-{axis}` class
+  pinning the resize cursor and disabling text selection mid-drag; `styles.css` adds `touch-action:none`
+  and a ±2px `::after` grab extension. Fraction model/persistence were already correct and unchanged.
+- **(4) Font smudging — closed all three known vectors** (`pane.ts`, `main.ts`, `styles.css`):
+  bundled D2Coding regular+bold (OFL, `public/fonts/` + `@font-face`; was OS-install-dependent —
+  a post-open fallback→D2Coding swap smudged glyphs); `fontsReadyGate()` in `main.ts` awaits the faces
+  (2s-capped race, in parallel with catalog load) before the first `term.open()`; per-pane `watchDpr()`
+  (re-armed `matchMedia` resolution listener) calls `refit()` → `clearTextureAtlas()` on display/zoom DPR
+  changes. Existing WebGL-loss recovery + post-fit atlas rebuild untouched.
+- **(1) Project reorder** — pure `moveProject(catalog,id,toIndex)` (final-index semantics, clamped) in
+  `projectMutations.ts` + `CatalogStore.moveProject`; HTML5 DnD on project rows (`sidebar.ts`, custom MIME
+  `application/x-mvp-project`, before/after by pointer half, `box-shadow` insertion markers). Order = the
+  persisted `catalog.projects[]` array (also the launch-default project), so no backend change.
+- **(2) Project Edit** — pure `editProject(project, edits)` preserves the workspace
+  (id/kind/sessions/todos/pane_layout/focus) while retuning connection fields; "Edit…" in the ⋯ menu
+  reopens the creation forms pre-filled (`existing` param): SSH form edits name/host/port/username/dir
+  (blank credentials = keep the in-memory auth), local form adds a shell `<select>`. Applies via
+  `store.mutateProject`; live panes are never torn down — new config reaches NEW panes through
+  `spawnFor`'s live store lookup.
+- **Evidence**: `npm run build` clean; `npm run test:unit` 88/88 (10 new for move/edit); **Playwright
+  browser run 9/9** — divider drag `[40, 80] → 120px` deltas prove CONTINUOUS resize (the old bug died
+  after tick 1), D2Coding `document.fonts.check` true, reorder `['Local','Second']→['Second','Local']`
+  with markers cleared, Edit pre-fill + in-place save verified.
+
 ## 2026-07-10 — Feature: Files & Git panel "copy absolute path" (`y`)
 - **Request**: it'd be useful to copy a path from the Files panel.
 - **Decisions** (via `/plan`): copy the **absolute path only**, bound to **`y`** (vim yank; the key was

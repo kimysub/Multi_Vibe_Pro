@@ -16,9 +16,11 @@ import {
   addProject,
   replaceProject,
   removeProject,
+  moveProject,
   setWorkingDir,
   renameProject,
   duplicateProject,
+  editProject,
   addTodo,
   toggleTodo,
   deleteTodo,
@@ -240,4 +242,116 @@ test("deleteTodo removes only the targeted item", () => {
   const todos = projectTodos(after);
   assert.equal(todos.length, 1);
   assert.equal(todos[0].id, b.id);
+});
+
+// ── moveProject (drag-to-reorder) ───────────────────────────────────────────
+
+/** Catalog of three projects with ids a, b, c (in that order). */
+function sampleCatalog(): Catalog {
+  return {
+    projects: [
+      sampleProject({ id: "a", name: "A" }),
+      sampleProject({ id: "b", name: "B" }),
+      sampleProject({ id: "c", name: "C" }),
+    ],
+  };
+}
+
+const idsOf = (c: Catalog): string[] => c.projects.map((p) => p.id);
+
+test("moveProject moves forward to the final resting index", () => {
+  const next = moveProject(sampleCatalog(), "a", 2);
+  assert.deepEqual(idsOf(next), ["b", "c", "a"]);
+});
+
+test("moveProject moves backward", () => {
+  const next = moveProject(sampleCatalog(), "c", 0);
+  assert.deepEqual(idsOf(next), ["c", "a", "b"]);
+});
+
+test("moveProject clamps an out-of-range index", () => {
+  assert.deepEqual(idsOf(moveProject(sampleCatalog(), "a", 99)), ["b", "c", "a"]);
+  assert.deepEqual(idsOf(moveProject(sampleCatalog(), "c", -5)), ["c", "a", "b"]);
+});
+
+test("moveProject with an unknown id is a no-op", () => {
+  const base = sampleCatalog();
+  assert.deepEqual(idsOf(moveProject(base, "nope", 1)), ["a", "b", "c"]);
+});
+
+test("moveProject is pure (the input catalog is untouched)", () => {
+  const base = sampleCatalog();
+  moveProject(base, "a", 2);
+  assert.deepEqual(idsOf(base), ["a", "b", "c"]);
+});
+
+test("moveProject to the same position keeps the order", () => {
+  assert.deepEqual(idsOf(moveProject(sampleCatalog(), "b", 1)), ["a", "b", "c"]);
+});
+
+// ── editProject (full "Edit…" action) ───────────────────────────────────────
+
+test("editProject changes ssh connection fields and trims", () => {
+  const base = sampleProject({ kind: "ssh" });
+  const edited = editProject(base, {
+    name: "  Prod  ",
+    rootDirectory: " /srv/app ",
+    host: " new.example.com ",
+    port: 2222,
+    username: " deploy ",
+  });
+  assert.equal(edited.name, "Prod");
+  assert.equal(edited.host, "new.example.com");
+  assert.equal(edited.port, 2222);
+  assert.equal(edited.username, "deploy");
+  assert.equal(edited.root_directory, "/srv/app");
+});
+
+test("editProject preserves the workspace (id/kind/sessions/todos/layout/focus)", () => {
+  const base = addTodo(
+    sampleProject({
+      kind: "ssh",
+      sessions: [{ id: "s1", title: "Session", tmux_id: "s1", order: 0 }],
+      focused_session_id: "s1",
+    }),
+    "keep me",
+  );
+  const edited = editProject(base, {
+    name: "X",
+    rootDirectory: "",
+    host: "h",
+    port: 22,
+    username: "u",
+  });
+  assert.equal(edited.id, base.id);
+  assert.equal(edited.kind, base.kind);
+  assert.deepEqual(edited.sessions, base.sessions);
+  assert.deepEqual(edited.todos, base.todos);
+  assert.equal(edited.focused_session_id, "s1");
+});
+
+test("editProject: undefined fields keep the current values (local form omits ssh)", () => {
+  const base = makeLocalProject({ name: "Loc", shell: "wsl", rootDirectory: "C:\\w" });
+  const edited = editProject(base, { name: "Loc2", rootDirectory: "D:\\x" });
+  assert.equal(edited.shell, "wsl");
+  assert.equal(edited.host, "");
+  assert.equal(edited.port, 22);
+  assert.equal(edited.username, "");
+  assert.equal(edited.root_directory, "D:\\x");
+});
+
+test("editProject: blank name falls back to host (ssh) / shell label (local)", () => {
+  const ssh = editProject(sampleProject({ kind: "ssh" }), {
+    name: "  ",
+    rootDirectory: "",
+    host: "box.example.com",
+    port: 22,
+    username: "me",
+  });
+  assert.equal(ssh.name, "box.example.com");
+
+  const local = makeLocalProject({ name: "L", shell: "pwsh", rootDirectory: "" });
+  const editedLocal = editProject(local, { name: "", rootDirectory: "", shell: "cmd" });
+  assert.equal(editedLocal.name, localShellLabel("cmd"));
+  assert.equal(editedLocal.shell, "cmd");
 });

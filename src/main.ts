@@ -19,6 +19,24 @@ window.addEventListener("DOMContentLoaded", () => {
   void boot();
 });
 
+/** Wait for the bundled D2Coding faces (styles.css @font-face) before the first
+ *  terminal opens. Raced against a 2s timeout so a missing or slow font can
+ *  never block launch — the app then starts on the fallback family exactly as
+ *  it did before bundling. */
+async function fontsReadyGate(): Promise<void> {
+  if (!("fonts" in document)) return;
+  // load() REJECTS on a missing/corrupt font asset; swallow it (never let the
+  // gate's own failure block boot — that is the exact failure it exists to absorb).
+  const faces = Promise.all([
+    document.fonts.load('13px "D2Coding"'),
+    document.fonts.load('bold 13px "D2Coding"'),
+  ])
+    .then(() => undefined)
+    .catch(() => undefined);
+  const timeout = new Promise<void>((resolve) => setTimeout(resolve, 2000));
+  await Promise.race([faces, timeout]);
+}
+
 async function boot(): Promise<void> {
   const center = document.getElementById("terminal");
   const toolbarEl = document.getElementById("toolbar");
@@ -29,7 +47,11 @@ async function boot(): Promise<void> {
 
   const statusBar = new StatusBar(statusBarEl);
 
-  const { layout, focusedId, fontSize, catalog, project } = await bootstrapCatalog();
+  // Load the catalog and the bundled terminal font together: xterm measures its
+  // cell metrics when the first pane opens, so the D2Coding faces must be ready
+  // by then (a late swap from a fallback family smudged glyphs).
+  const [bootData] = await Promise.all([bootstrapCatalog(), fontsReadyGate()]);
+  const { layout, focusedId, fontSize, catalog, project } = bootData;
 
   // ONE CatalogStore is the SINGLE SOURCE OF TRUTH for the catalog. Both the
   // workstation's persist path (below) and the Sidebar mutate THIS instance, so
