@@ -61,6 +61,13 @@ export const FONT_MIN = 8;
 export const FONT_MAX = 28;
 export const FONT_DEFAULT = 13;
 
+/** The default terminal font stack — bundled D2Coding first (styles.css
+ *  @font-face), then common platform monospace fallbacks. A user-picked family
+ *  (setFontFamily) is PREPENDED to this stack, never a replacement, so a
+ *  missing face degrades to exactly the default rendering. */
+export const FONT_STACK_DEFAULT =
+  "'D2Coding', 'Menlo', 'Consolas', 'DejaVu Sans Mono', monospace";
+
 function base64ToBytes(b64: string): Uint8Array {
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);
@@ -122,7 +129,7 @@ export class Pane {
     this.onRequestFocus = callbacks.onRequestFocus;
 
     this.term = new Terminal({
-      fontFamily: "'D2Coding', 'Menlo', 'Consolas', 'DejaVu Sans Mono', monospace",
+      fontFamily: FONT_STACK_DEFAULT,
       fontSize: this.fontSize,
       cursorBlink: true,
       allowProposedApi: true,
@@ -469,6 +476,24 @@ export class Pane {
     if (clamped === this.fontSize) return;
     this.fontSize = clamped;
     this.term.options.fontSize = clamped;
+    this.refit();
+  }
+
+  /** Apply a terminal font-family override (null = the default stack). The
+   *  family is prepended to FONT_STACK_DEFAULT (kept as fallback), then the
+   *  pane re-measures and rebuilds the glyph atlas via refit() — a family
+   *  change invalidates both the cell metrics and the rasterized glyphs. */
+  setFontFamily(family: string | null): void {
+    const trimmed = (family ?? "").trim().replace(/['"]/g, "");
+    const stack =
+      trimmed && trimmed !== "D2Coding"
+        ? `'${trimmed}', ${FONT_STACK_DEFAULT}`
+        : FONT_STACK_DEFAULT;
+    // xterm draws glyphs on canvas, so the active font is otherwise invisible
+    // in the DOM — mirror it as a data attribute (inspectable in devtools).
+    this.container.dataset.terminalFont = stack;
+    if (this.term.options.fontFamily === stack) return;
+    this.term.options.fontFamily = stack;
     this.refit();
   }
 

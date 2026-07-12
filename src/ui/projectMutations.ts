@@ -97,21 +97,24 @@ export function freshLocalProject(): Project {
   return makeLocalProject({ name: "Local", shell: "", rootDirectory: "" });
 }
 
-/** Append a project. PURE — returns a new catalog. */
+/** Append a project. PURE — returns a new catalog. (All catalog transforms
+ *  spread `...catalog` so catalog-level fields — e.g. `terminal_font` — survive
+ *  every project mutation.) */
 export function addProject(catalog: Catalog, project: Project): Catalog {
-  return { projects: [...catalog.projects, project] };
+  return { ...catalog, projects: [...catalog.projects, project] };
 }
 
 /** Replace a project by id (no-op if absent). PURE. */
 export function replaceProject(catalog: Catalog, project: Project): Catalog {
   return {
+    ...catalog,
     projects: catalog.projects.map((p) => (p.id === project.id ? project : p)),
   };
 }
 
 /** Remove a project by id (no-op if absent). PURE — returns a new catalog. */
 export function removeProject(catalog: Catalog, projectId: string): Catalog {
-  return { projects: catalog.projects.filter((p) => p.id !== projectId) };
+  return { ...catalog, projects: catalog.projects.filter((p) => p.id !== projectId) };
 }
 
 /**
@@ -127,7 +130,7 @@ export function moveProject(catalog: Catalog, projectId: string, toIndex: number
   const [moved] = projects.splice(from, 1);
   const clamped = Math.max(0, Math.min(toIndex, projects.length));
   projects.splice(clamped, 0, moved);
-  return { projects };
+  return { ...catalog, projects };
 }
 
 /** Set a project's working directory (trimmed). PURE — returns a new project.

@@ -62,11 +62,24 @@
   recreates dividers mid-drag and killed element-bound listeners after one tick; + drag cursor/user-select
   pinning, ±2px grab area); ② font smudging: bundled D2Coding (OFL) + `@font-face` + boot-time
   `fontsReadyGate` + per-pane `watchDpr` → atlas rebuild on display/zoom change; ③ project list
-  drag-to-reorder (pure `moveProject` + HTML5 DnD, order = persisted array order); ④ project "Edit…"
-  (pre-filled create forms, workspace-preserving `editProject`, blank SSH creds = keep). Evidence:
-  build clean, 88/88 unit tests, Playwright browser run 9/9 (continuous divider resize proven).
+  drag-to-reorder (pure `moveProject` + HTML5 DnD, order = persisted array order) — **rolled back
+  2026-07-13**, see the feedback round below; ④ project "Edit…" (pre-filled create forms,
+  workspace-preserving `editProject`, blank SSH creds = keep). Evidence: build clean, 88/88 unit
+  tests, Playwright browser run 9/9 (continuous divider resize proven).
   - [ ] **on-device gate (Windows app)** — real-monitor DPR-change smudge check (browser zoom ≠ true
-    display switch) + WebView2 HTML5-DnD reorder sanity; D2Coding render vs the old OS-installed path.
+    display switch); D2Coding render vs the old OS-installed path.
+
+- [x] **Feedback round (2026-07-13)** — ① **reorder DnD → ⋯ menu Move up/down buttons** (draggable
+  project rows regressed in-app dragging: the ToDo→pane drag died in the Tauri webview; rows are now
+  inert — the ToDo drag is deliberately the app's ONE drag source, recorded in `renderProjectRow`);
+  ② **ToDo→pane drag restored** (Playwright-locked: drop pins a chip); ③ **terminal font picker** —
+  toolbar select (installed-font filtered via `document.fonts.check` + Custom… prompt), live apply to
+  all panes (prepended stack + atlas rebuild + `data-terminal-font` mirror), persisted app-wide as
+  `catalog.terminal_font` (Rust serde default, legacy catalogs load); fixed catalog transforms
+  dropping catalog-level fields (`...catalog` spread + regression test). 89/89 TS unit tests,
+  Playwright 9/9.
+  - [ ] **on-device gate** — confirm ToDo→pane drag works again in the packaged app (the original
+    complaint was app-only; browser DnD passed both before and after).
 
 - [x] **Files panel → copy absolute path (`y`)** — `y` copies the selected item's absolute path to the OS
   clipboard: `joinPath(cwd,name)` for Files rows (file/dir), `resolveAgainstCwd(entry.path)` for Status rows;

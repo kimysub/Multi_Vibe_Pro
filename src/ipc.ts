@@ -81,6 +81,9 @@ export interface SshSpawnExtras {
 /** The whole persisted catalog. */
 export interface Catalog {
   projects: Project[];
+  /** Terminal font-family override (a bare family name). null/absent = the
+   *  default bundled-D2Coding stack. App-wide, not per-project. */
+  terminal_font?: string | null;
 }
 
 /**

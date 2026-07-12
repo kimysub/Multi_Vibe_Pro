@@ -109,6 +109,8 @@ export class Workstation {
   /** Transiently zoomed pane (full bounds, siblings keep rects, no reconnect). */
   private zoomedId: string | null = null;
   private fontSize = FONT_DEFAULT;
+  /** Terminal font-family override applied to every pane (null = default stack). */
+  private fontFamily: string | null = null;
   private lastTiles: Tile[] = [];
   private disposeShortcuts: (() => void) | null = null;
 
@@ -155,6 +157,7 @@ export class Workstation {
       onRequestFocus: (id) => this.router.focus(id),
     });
     pane.setFontSize(this.fontSize);
+    pane.setFontFamily(this.fontFamily);
     this.panes.set(sessionId, pane);
 
     // Per-pane close control (✕). Created ONCE on the stable leaf container
@@ -533,6 +536,15 @@ export class Workstation {
     for (const pane of this.panes.values()) pane.setFontSize(clamped);
     this.relayout();
     this.persistNow();
+  }
+
+  /** Apply a terminal font-family override to every pane, live (null = the
+   *  default stack). Persistence is the CALLER's job (the toolbar picker writes
+   *  `catalog.terminal_font` through the CatalogStore) — this only drives the
+   *  panes, mirroring how setFont drives sizes. */
+  setFontFamily(family: string | null): void {
+    this.fontFamily = family;
+    for (const pane of this.panes.values()) pane.setFontFamily(family);
   }
 
   // MARK: - Persistence

@@ -261,6 +261,17 @@ body {
   color: #fff;
 }
 
+/* Move up/down at the list edges. */
+.project-menu-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.project-menu-item:disabled:hover {
+  background-color: transparent;
+  color: #e6e6e6;
+}
+
 .project-menu-item.delete {
   color: #f87171;
 }
@@ -434,6 +445,18 @@ body {
   cursor: pointer;
 }
 
+/* Terminal font picker — sits with the toolbar buttons, same visual weight. */
+.toolbar-font-select {
+  padding: 4px 6px;
+  border: 1px solid #3b3b3b;
+  border-radius: 5px;
+  background-color: #2b2b2b;
+  color: #e6e6e6;
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+  cursor: pointer;
+}
+
 .toolbar-button:hover {
   background-color: #3b82f6;
   border-color: #3b82f6;
@@ -576,15 +599,6 @@ body {
 .pane .xterm {
   box-sizing: border-box;
   padding-bottom: 4px;
-}
-
-/* Project-list drag-to-reorder: insertion line above/below the hovered row. */
-.project-row.drop-before {
-  box-shadow: 0 -2px 0 0 #3b82f6;
-}
-
-.project-row.drop-after {
-  box-shadow: 0 2px 0 0 #3b82f6;
 }
 
 /* Draggable divider between a split's children. */

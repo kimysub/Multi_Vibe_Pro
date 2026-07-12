@@ -75,10 +75,6 @@ type CreateState =
   | { phase: "pick" }
   | { phase: "form"; type: CreateType; editingId?: string };
 
-/** Drag payload MIME for project-list reordering (project id). A dedicated type
- *  keeps it disjoint from the ToDo drag: panes ignore it (they gate on the ToDo
- *  MIME) and the reorder handlers ignore ToDo drags. */
-const PROJECT_DND_MIME = "application/x-mvp-project";
 
 /** Build a small element with class + text. */
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -102,8 +98,6 @@ export class Sidebar {
   private create: CreateState = { phase: "closed" };
   /** Id of the project whose "⋯" actions menu is open (null = none). */
   private openMenuProjectId: string | null = null;
-  /** Id of the project row being dragged for reorder (null = no drag live). */
-  private dragProjectId: string | null = null;
 
   constructor(root: HTMLElement, store: CatalogStore, workstation: SidebarWorkstation) {
     this.root = root;
@@ -455,59 +449,11 @@ export class Sidebar {
     const item = el("li", "project-row");
     if (project.id === this.store.selectedProjectId) item.classList.add("selected");
 
-    // Drag-to-reorder (HTML5 DnD, same machinery as the ToDo drag — needs
-    // tauri.conf's dragDropEnabled:false). The row is the drag source AND a drop
-    // target; the pointer's row half picks before/after. Plain clicks are
-    // untouched (dragstart only fires on an actual drag gesture), and ToDo drags
-    // are ignored (they never set dragProjectId / the project MIME).
-    item.draggable = true;
-    item.addEventListener("dragstart", (e) => {
-      // A drag from the ⋯ menu (trigger or popover) is never a reorder — kill it
-      // so a sloppy menu click can't pick the row up. The main project button
-      // stays draggable: it IS the row surface users grab.
-      if (e.target instanceof HTMLElement && e.target.closest(".project-menu")) {
-        e.preventDefault();
-        return;
-      }
-      if (!e.dataTransfer) return;
-      this.dragProjectId = project.id;
-      e.dataTransfer.setData(PROJECT_DND_MIME, project.id);
-      e.dataTransfer.effectAllowed = "move";
-    });
-    item.addEventListener("dragend", () => {
-      this.dragProjectId = null;
-      this.clearDropMarkers();
-    });
-    const dropBefore = (e: DragEvent): boolean => {
-      const rect = item.getBoundingClientRect();
-      return e.clientY < rect.top + rect.height / 2;
-    };
-    item.addEventListener("dragover", (e) => {
-      if (this.dragProjectId === null || this.dragProjectId === project.id) return;
-      e.preventDefault(); // required to allow the drop
-      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-      const before = dropBefore(e);
-      item.classList.toggle("drop-before", before);
-      item.classList.toggle("drop-after", !before);
-    });
-    item.addEventListener("dragleave", () => {
-      item.classList.remove("drop-before", "drop-after");
-    });
-    item.addEventListener("drop", (e) => {
-      const draggedId = e.dataTransfer?.getData(PROJECT_DND_MIME) || this.dragProjectId;
-      if (!draggedId || draggedId === project.id) return;
-      e.preventDefault();
-      // Insertion index over the CURRENT list, adjusted for the dragged row's
-      // own removal (moveProject takes the FINAL resting index).
-      const ids = this.store.projects.map((p) => p.id);
-      const from = ids.indexOf(draggedId);
-      let to = ids.indexOf(project.id) + (dropBefore(e) ? 0 : 1);
-      if (from !== -1 && from < to) to -= 1;
-      this.dragProjectId = null;
-      this.store.moveProject(draggedId, to);
-      this.render();
-    });
-
+    // Reordering is BUTTON-driven (Move up/down in the ⋯ menu), NOT drag-based.
+    // Row DnD was tried and reverted: after adding draggable project rows the
+    // in-app (Tauri webview) drag path regressed — the ToDo→pane drag stopped
+    // working — so the ToDo drag stays the ONE drag source in the app and the
+    // rows stay inert. Do not re-add `item.draggable` here.
     const button = el("button", "project-button", project.name);
     const meta =
       project.kind === "local" || !project.host
@@ -560,19 +506,32 @@ export class Sidebar {
         e.stopPropagation();
         this.confirmDelete(project);
       });
-      popover.append(edit, rename, duplicate, remove);
+      // Reorder: final-resting-index semantics of store.moveProject make the
+      // one-step moves index∓1. The menu stays open (openMenuProjectId is
+      // untouched) so repeated nudges don't need re-opening it.
+      const index = this.store.projects.findIndex((p) => p.id === project.id);
+      const moveUp = el("button", "project-menu-item", "Move up");
+      moveUp.type = "button";
+      moveUp.disabled = index <= 0;
+      moveUp.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.store.moveProject(project.id, index - 1);
+        this.render();
+      });
+      const moveDown = el("button", "project-menu-item", "Move down");
+      moveDown.type = "button";
+      moveDown.disabled = index === -1 || index >= this.store.projects.length - 1;
+      moveDown.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.store.moveProject(project.id, index + 1);
+        this.render();
+      });
+      popover.append(edit, rename, duplicate, moveUp, moveDown, remove);
       menu.append(popover);
     }
 
     item.append(button, menu);
     return item;
-  }
-
-  /** Clear every reorder drop marker (drag end / drop). */
-  private clearDropMarkers(): void {
-    this.root
-      .querySelectorAll(".drop-before, .drop-after")
-      .forEach((n) => n.classList.remove("drop-before", "drop-after"));
   }
 
   /** Open the full "Edit…" form for a project: the creation form, re-targeted

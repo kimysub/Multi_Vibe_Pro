@@ -66,6 +66,17 @@ export class CatalogStore {
     this.selectedId = id;
   }
 
+  /** The persisted terminal-font override (null = default D2Coding stack). */
+  get terminalFont(): string | null {
+    return this.catalog.terminal_font ?? null;
+  }
+
+  /** Set (or clear with null) the terminal-font override and persist. */
+  setTerminalFont(font: string | null): void {
+    this.catalog = { ...this.catalog, terminal_font: font };
+    this.save();
+  }
+
   /** Add a project, select it, and persist. */
   createProject(project: Project): void {
     this.catalog = addProject(this.catalog, project);

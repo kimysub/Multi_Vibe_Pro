@@ -2,6 +2,33 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-13 — Feedback round: font picker · reorder → buttons · ToDo→pane drag restored
+- **User feedback on the previous patch**: resize works; the bundled D2Coding isn't to their taste →
+  wants a font CHOICE; and **in-app dragging regressed** — the ToDo→pane drag stopped working after
+  project rows became draggable. Direction: reorder by buttons, restore the ToDo drag.
+- **Reorder DnD rolled back → ⋯ menu buttons** (`sidebar.ts`, `styles.css`): all project-row DnD
+  removed (draggable/5 handlers/MIME/drag state/markers). The ⋯ popover gains **Move up / Move down**
+  (disabled at the edges; the menu stays open for repeated nudges), reusing the same pure
+  `moveProject` + store path (tests kept). A comment in `renderProjectRow` records WHY rows must stay
+  inert: with draggable rows the in-app (Tauri webview) drag path regressed; the ToDo→pane drag is
+  deliberately the ONE drag source. Root cause in the webview is unconfirmed (browser DnD passed) —
+  the fix removes the sole DnD change of that patch and restores the exact previously-working setup.
+- **Terminal font picker** (`main.ts`, `pane.ts`, `workstation.ts`, `ipc.ts`, `catalogStore.ts`,
+  `catalog/mod.rs`, `styles.css`): a toolbar `<select>` offering curated monospace families filtered
+  by `document.fonts.check` (D2Coding always, as it's bundled) + **Custom…** prompt. Selection applies
+  live to every pane — `pane.setFontFamily` PREPENDS the family to the default stack (fallbacks kept),
+  re-measures + rebuilds the glyph atlas via `refit()`, and mirrors the stack as
+  `data-terminal-font` (xterm draws on canvas, so it's otherwise uninspectable) — and persists
+  app-wide as `catalog.terminal_font` (Rust `#[serde(default)] Option<String>`, legacy catalogs load;
+  D2Coding = default stored as null). Restored on boot after mount.
+- **Bug caught during the round**: the pure catalog transforms returned `{ projects }` literals,
+  silently DROPPING catalog-level fields — a project add/move/delete would erase the saved font.
+  All transforms now spread `...catalog`; regression test added.
+- **Evidence**: build clean; TS unit tests 89/89 (incl. catalog-field preservation) + Rust
+  `terminal_font` round-trip/legacy tests; **Playwright 9/9** — todo→pane drag pins again (chips 0→1), rows report
+  `draggable=false`, Move up reorders + disables at the top, picker defaults to D2Coding, Menlo
+  override lands as the FIRST family and reverts cleanly.
+
 ## 2026-07-10 — Four UX fixes: pane-resize bug · project reorder · project Edit · font smudging
 - **Request**: (1) drag-reorder the Project list; (2) add a full "Edit" beyond rename/duplicate/delete;
   (3) panes couldn't be resized by dragging; (4) occasional smudged/blurry terminal glyphs.

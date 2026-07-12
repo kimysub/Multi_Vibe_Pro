@@ -12,6 +12,10 @@ use crate::model::Project;
 pub struct Catalog {
     #[serde(default)]
     pub projects: Vec<Project>,
+    /// App-wide terminal font-family override picked in the toolbar.
+    /// None/absent = the frontend's default bundled-D2Coding stack.
+    #[serde(default)]
+    pub terminal_font: Option<String>,
 }
 
 impl Catalog {
@@ -52,7 +56,23 @@ mod tests {
         cat.save(&path).expect("save");
         let loaded = Catalog::load(&path);
         assert_eq!(loaded.projects.len(), 0);
+        assert_eq!(loaded.terminal_font, None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `terminal_font` (frontend field name) round-trips, and a catalog written
+    /// BEFORE the field existed still loads (serde default = None).
+    #[test]
+    fn terminal_font_round_trips_and_defaults() {
+        let with: Catalog = serde_json::from_str(r#"{"projects":[],"terminal_font":"Menlo"}"#)
+            .expect("deserialize with terminal_font");
+        assert_eq!(with.terminal_font.as_deref(), Some("Menlo"));
+        let json = serde_json::to_string(&with).expect("serialize");
+        assert!(json.contains(r#""terminal_font":"Menlo""#));
+
+        let legacy: Catalog =
+            serde_json::from_str(r#"{"projects":[]}"#).expect("deserialize legacy catalog");
+        assert_eq!(legacy.terminal_font, None);
     }
 
     /// The SHARED IPC CONTRACT: a JSON catalog with the exact frontend field names

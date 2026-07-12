@@ -186,10 +186,70 @@ async function boot(): Promise<void> {
   syncToggle();
   toolbarEl.append(toggle);
 
+  // Terminal font picker: curated monospace families, offered only when the OS
+  // actually has them (document.fonts.check resolves system faces without any
+  // loading); D2Coding always qualifies (bundled via @font-face). "Custom…"
+  // prompts for any family name. Selecting applies to every pane immediately
+  // and persists app-wide as catalog.terminal_font (D2Coding = the default →
+  // stored as null so an untouched catalog stays byte-identical).
+  const FONT_CHOICES = [
+    "D2Coding",
+    "SF Mono",
+    "Menlo",
+    "Monaco",
+    "JetBrains Mono",
+    "Fira Code",
+    "Cascadia Code",
+    "Consolas",
+    "Nanum Gothic Coding",
+    "Courier New",
+  ];
+  const fontSelect = document.createElement("select");
+  fontSelect.className = "toolbar-font-select";
+  fontSelect.title = "Terminal font";
+  const availableFonts = FONT_CHOICES.filter(
+    (f) => f === "D2Coding" || document.fonts.check(`12px "${f}"`),
+  );
+  for (const f of availableFonts) fontSelect.add(new Option(f, f));
+  const customOption = new Option("Custom…", "__custom__");
+  fontSelect.add(customOption);
+  const savedFont = store.terminalFont;
+  if (savedFont && !availableFonts.includes(savedFont)) {
+    // A persisted custom family: surface it as a real option so the select
+    // reflects the truth instead of silently snapping to the default.
+    fontSelect.add(new Option(savedFont, savedFont), customOption);
+  }
+  fontSelect.value = savedFont ?? "D2Coding";
+  fontSelect.addEventListener("change", () => {
+    let family = fontSelect.value;
+    if (family === "__custom__") {
+      const typed = window
+        .prompt("Terminal font family (a single family name, e.g. Menlo)", store.terminalFont ?? "")
+        ?.trim();
+      if (!typed) {
+        fontSelect.value = store.terminalFont ?? "D2Coding"; // cancelled — restore
+        return;
+      }
+      family = typed;
+      if (!Array.from(fontSelect.options).some((o) => o.value === family)) {
+        fontSelect.add(new Option(family, family), customOption);
+      }
+      fontSelect.value = family;
+    }
+    const override = family === "D2Coding" ? null : family;
+    store.setTerminalFont(override);
+    workstation.setFontFamily(override);
+  });
+  toolbarEl.append(fontSelect);
+
   // Mount adopts a pane per leaf, renders the tiling, focuses the restored pane
   // (or the sole pane on a fresh launch), and seeds the launch project's active
   // arrangement (F1) so the first project switch correctly persists project[0].
   workstation.mount(project.id, focusedId, fontSize);
+
+  // Restore the persisted terminal font AFTER mount so it reaches the panes the
+  // mount just adopted (and every later pane via the workstation's override).
+  if (savedFont) workstation.setFontFamily(savedFont);
 
   // Populate status bar with the launch project's initial state (mount() does
   // not fire onActiveProjectChange — the caller seeds it here).

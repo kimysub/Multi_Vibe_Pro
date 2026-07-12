@@ -83,7 +83,10 @@ boundary).
   faces loading (2s-capped race) so xterm never measures cells against a fallback
   family, and each pane watches `devicePixelRatio` (re-armed `matchMedia`
   listener) to rebuild the WebGL glyph atlas after a display/zoom change — the
-  three glyph-smudge vectors closed in one pass (2026-07-10).
+  three glyph-smudge vectors closed in one pass (2026-07-10). Users can override
+  the family via the toolbar font picker: the choice is PREPENDED to the default
+  stack (fallbacks intact), applied live to every pane, and persisted app-wide as
+  `catalog.terminal_font` (2026-07-13).
 - **Tauri `Channel`, not events** — events are JSON-only and not built for
   throughput; one `Channel` per pane carries coalesced byte batches.
 - **Output coalescing + (W0) flow control** — WebView2 binary IPC is the slow

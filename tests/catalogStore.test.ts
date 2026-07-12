@@ -355,3 +355,14 @@ test("editProject: blank name falls back to host (ssh) / shell label (local)", (
   assert.equal(editedLocal.name, localShellLabel("cmd"));
   assert.equal(editedLocal.shell, "cmd");
 });
+
+test("catalog transforms preserve catalog-level fields (terminal_font)", () => {
+  const base: Catalog = { ...sampleCatalog(), terminal_font: "Menlo" };
+  assert.equal(moveProject(base, "a", 2).terminal_font, "Menlo");
+  assert.equal(addProject(base, sampleProject({ id: "d" })).terminal_font, "Menlo");
+  assert.equal(removeProject(base, "a").terminal_font, "Menlo");
+  assert.equal(
+    replaceProject(base, sampleProject({ id: "b", name: "B2" })).terminal_font,
+    "Menlo",
+  );
+});
