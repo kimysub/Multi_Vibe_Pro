@@ -69,6 +69,16 @@
   - [ ] **on-device gate (Windows app)** — real-monitor DPR-change smudge check (browser zoom ≠ true
     display switch); D2Coding render vs the old OS-installed path.
 
+- [x] **SSH vim-freeze fix (2026-07-13)** — the SSH output path emitted one IPC event PER russh Data
+  packet (the local PTY coalesces 32KB reads; the ssh header comment even claimed "coalesced" — the
+  code didn't). vim/tmux redraw floods (hundreds of tiny packets) drowned the webview bridge →
+  pane looked frozen ("keys do nothing": raw-mode vim's visible reaction is all remote-rendered
+  output). Fixed with micro-batching in `drive()` (32KB cap / 1ms quiet flush, deferred non-data
+  messages, order preserved). New fixture flood test (200 packets: complete + ordered + < N/2
+  events; pre-fix = exactly N). cargo 137/137. Flow-control/write-path/key-handler/pty hypotheses
+  cleared with evidence (russh auto window-adjust confirmed in crate source).
+  - [ ] **on-device gate** — 실 SSH 서버에서 vim/htop 등 전체화면 앱 정상 동작 확인 (사용자).
+
 - [x] **Feedback round (2026-07-13)** — ① **reorder DnD → ⋯ menu Move up/down buttons** (draggable
   project rows regressed in-app dragging: the ToDo→pane drag died in the Tauri webview; rows are now
   inert — the ToDo drag is deliberately the app's ONE drag source, recorded in `renderProjectRow`);

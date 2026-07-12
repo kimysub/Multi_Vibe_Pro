@@ -766,3 +766,94 @@ fn fixture_helpers_are_referenced() {
     assert!(!bytes.is_empty());
     assert!(test_fixture::random_ed25519_pem().contains("OPENSSH PRIVATE KEY"));
 }
+
+// =====================================================================
+// Output coalescing — a vim/tmux full-screen redraw arrives as a flood of
+// tiny Data packets; drive() must merge them into few Output events
+// =====================================================================
+
+#[tokio::test]
+async fn session_output_flood_is_coalesced_and_intact() {
+    use std::sync::atomic::AtomicUsize;
+
+    let (client_key, _) = client_key_and_pem();
+    let fixture = test_fixture::start(authorized_for(&client_key)).await;
+    let tmp = TempStore::new();
+    let pool = ConnectionPool::new();
+
+    // Count raw Output EVENTS separately from their concatenated bytes: the
+    // defect was one IPC event PER SSH packet (webview flood), so the event
+    // COUNT is the regression signal, byte integrity the correctness one.
+    let events = Arc::new(AtomicUsize::new(0));
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let events_in_sink = events.clone();
+    let config = SshConfig {
+        host: "127.0.0.1".into(),
+        port: fixture.port,
+        username: USER.into(),
+        auth: AuthParams::Key(Arc::new(client_key)),
+        cols: 80,
+        rows: 24,
+        root_directory: String::new(),
+        persistent: false,
+        tmux_id: None,
+        launch_command: None, // interactive: the fixture echoes each packet back
+    };
+    let session = SshSession::spawn_with_sink(config, &pool, tmp.shared(), move |ev| {
+        if let SessionEvent::Output(b64) = ev {
+            events_in_sink.fetch_add(1, Ordering::Relaxed);
+            use base64::Engine;
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
+            }
+        }
+    })
+    .await
+    .expect("spawn interactive ssh session");
+
+    // 200 tiny writes → 200 echoed Data packets: the shape of a redraw flood.
+    const N: usize = 200;
+    for i in 0..N {
+        session
+            .write(format!("M{i:04};").as_bytes())
+            .await
+            .expect("write");
+    }
+
+    // Wait for the LAST marker, accumulating everything.
+    let last = format!("M{:04};", N - 1);
+    let mut seen = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(chunk)) = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
+            seen.push_str(&chunk);
+            if seen.contains(&last) {
+                break;
+            }
+        }
+    }
+
+    // (a) Integrity: every marker arrived, in order.
+    let mut pos = 0usize;
+    for i in 0..N {
+        let marker = format!("M{i:04};");
+        match seen[pos..].find(&marker) {
+            Some(off) => pos += off + marker.len(),
+            None => panic!("marker {marker} missing or out of order; got: {seen:?}"),
+        }
+    }
+
+    // (b) Coalescing: pre-fix this was exactly N events (one per packet). The
+    // bound is deliberately generous (loopback bursts coalesce far harder)
+    // so scheduler jitter can't flake it — halving alone proves batching.
+    let count = events.load(Ordering::Relaxed);
+    assert!(
+        count < N / 2,
+        "expected coalesced output events (< {}), got {count} — the per-packet \
+         IPC flood is back",
+        N / 2
+    );
+
+    session.close().await;
+    fixture.shutdown().await;
+}

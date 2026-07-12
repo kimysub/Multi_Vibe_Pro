@@ -2,6 +2,32 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-13 — Fix: SSH pane "froze" in vim — per-packet IPC flood on the SSH output path
+- **Report**: ssh 접속 후 vim을 열면 먹통 — "키 입력이 전달이 안 되는 느낌".
+- **Root cause** (`session/ssh_session.rs` `drive()`): every russh `ChannelMsg::Data` was forwarded
+  as its OWN base64 IPC event. The local PTY path coalesces reads into 32KB batches
+  (`local_session.rs` `READ_BUF`) — and the ssh module's own header comment claimed "coalesced" —
+  but the SSH loop never did. A full-screen redraw (vim through the transparent-tmux wrapper)
+  arrives as hundreds-to-thousands of tiny Data packets; each became a webview IPC message plus a
+  `term.write()` call, starving the bridge/renderer. The pane LOOKS dead — including "keys do
+  nothing" — because in raw-mode vim every visible reaction is remote-rendered output (unlike the
+  shell prompt, whose echo is light), so a drowned output path reads as dead input.
+- **Hypotheses cleared with evidence** (not the cause): russh 0.61.2 auto-replenishes the client
+  receive window (`client/encrypted.rs:460-462` — flow-control stall ruled out); the write path is
+  sound (`Vec<u8>` JSON array → `commands::write` → `channel.data`); the app's key handlers only
+  `preventDefault` mapped Ctrl+Alt chords (`shortcuts.ts`); pty-req/resize are correct
+  (`xterm-256color`, unconditional post-spawn resync `pane.ts:291-306`); the tmux wrapper is sane.
+- **Fix**: micro-batching in `drive()` — on the first Data/ExtendedData, drain follow-up packets
+  via `timeout(BATCH_QUIET=1ms, channel.wait())` up to `BATCH_MAX=32KB` (the local READ_BUF
+  mirror), emit ONE Output event; non-data messages seen mid-drain are deferred and handled after
+  the flush (ExitStatus records, Eof/Close break). `recv()` is cancel-safe, so an elapsed timeout
+  loses nothing; stderr (ExtendedData) batches into the same buffer preserving order. Interactive
+  echo latency cost: ≤~1ms; a redraw flood now costs ≤ ~1k events/s, each ≤32KB.
+- **Evidence**: new in-process fixture test `session_output_flood_is_coalesced_and_intact` —
+  200 tiny echoed packets must arrive complete AND in order with fewer than N/2 Output events
+  (pre-fix the count was exactly N, one per packet). `cargo test` 137/137 green.
+- **On-device gate**: 실 서버 SSH + vim 재현 확인은 이 환경에서 불가 — 사용자 확인 필요.
+
 ## 2026-07-13 — Feedback round: font picker · reorder → buttons · ToDo→pane drag restored
 - **User feedback on the previous patch**: resize works; the bundled D2Coding isn't to their taste →
   wants a font CHOICE; and **in-app dragging regressed** — the ToDo→pane drag stopped working after

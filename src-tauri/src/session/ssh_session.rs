@@ -10,6 +10,7 @@
 //! both transports look identical to the frontend.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
@@ -143,6 +144,25 @@ impl SshSession {
     }
 }
 
+/// Coalescing ceiling for ONE `Output` IPC event — mirrors the local PTY's
+/// `READ_BUF` (keep batches modest on the webview bridge; plan §2.2).
+const BATCH_MAX: usize = 32 * 1024;
+
+/// How long to wait for a FOLLOW-UP data packet before flushing the batch. SSH
+/// delivers a full-screen redraw (vim/htop through tmux) as hundreds of tiny
+/// Data packets; without batching each one became its own webview IPC event +
+/// `term.write` call, flooding the bridge until the pane looked frozen ("keys
+/// do nothing" — they arrived, but rendering starved). One quiet tick bounds
+/// the added echo latency to ~1ms while collapsing a redraw into a few events.
+const BATCH_QUIET: Duration = Duration::from_millis(1);
+
+/// Hard wall-clock ceiling for ONE drain pass. The 32KB cap alone leaves a
+/// theoretical hole: a server dribbling tiny packets at a sub-millisecond
+/// cadence could keep the drain alive (and user input unserviced) for
+/// ~(32K / packet_bytes) × 1ms. Real PTY output never looks like that, but a
+/// terminal's input latency deserves a hard bound, not a probabilistic one.
+const BATCH_MAX_WALL: Duration = Duration::from_millis(8);
+
 /// The owning task's event loop. Selects between inbound [`Cmd`]s and outbound
 /// russh channel messages; the only place THIS session's russh `Channel` is
 /// touched. The shared russh `Handle` is NOT held here (it lives in the pool's
@@ -150,6 +170,11 @@ impl SshSession {
 /// connection alive (plan W3 AC3). `Closed{error}` is ALWAYS emitted when the
 /// loop ends — EOF, explicit close, or a transport drop (plan W4: a dropped link
 /// surfaces a `Closed` the frontend turns into a reconnect affordance).
+///
+/// Output is COALESCED before it crosses the IPC boundary: consecutive
+/// Data/ExtendedData packets are merged (up to [`BATCH_MAX`] bytes or a
+/// [`BATCH_QUIET`] gap) into ONE `Output` event, matching the local PTY's
+/// `read()`-level batching so both transports stress the webview identically.
 async fn drive<F>(
     mut channel: russh::Channel<russh::client::Msg>,
     mut rx: mpsc::Receiver<Cmd>,
@@ -162,14 +187,41 @@ async fn drive<F>(
         tokio::select! {
             msg = channel.wait() => {
                 match msg {
-                    Some(ChannelMsg::Data { data }) => {
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
+                    // stderr (ExtendedData, ext code 1) is interleaved into the
+                    // terminal too — batch both kinds into the same buffer so
+                    // relative order is preserved.
+                    Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                        let mut batch: Vec<u8> = data.to_vec();
+                        // Drain packets that are already streaming in. `recv()`
+                        // (inside `wait()`) is cancel-safe: a message is only
+                        // dequeued when returned, so an elapsed timeout loses
+                        // nothing. A non-data message ends the batch and is
+                        // handled AFTER the flush (order preserved).
+                        let mut deferred: Option<Option<ChannelMsg>> = None;
+                        let drain_start = tokio::time::Instant::now();
+                        while batch.len() < BATCH_MAX && drain_start.elapsed() < BATCH_MAX_WALL {
+                            match tokio::time::timeout(BATCH_QUIET, channel.wait()).await {
+                                Ok(Some(ChannelMsg::Data { data }))
+                                | Ok(Some(ChannelMsg::ExtendedData { data, .. })) => {
+                                    batch.extend_from_slice(&data);
+                                }
+                                Ok(other) => { deferred = Some(other); break; }
+                                Err(_) => break, // quiet gap — flush what we have
+                            }
+                        }
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&batch);
                         sink(SessionEvent::Output(b64));
-                    }
-                    Some(ChannelMsg::ExtendedData { data, .. }) => {
-                        // stderr (ext code 1) is interleaved into the terminal too.
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
-                        sink(SessionEvent::Output(b64));
+                        match deferred {
+                            None => {}
+                            Some(Some(ChannelMsg::ExitStatus { exit_status })) => {
+                                if exit_status != 0 {
+                                    exit_error = Some(format!("remote process exited with status {exit_status}"));
+                                }
+                                // Don't break yet — more Data may follow before EOF/Close.
+                            }
+                            Some(Some(ChannelMsg::Eof)) | Some(Some(ChannelMsg::Close)) | Some(None) => break,
+                            Some(Some(_)) => {}
+                        }
                     }
                     Some(ChannelMsg::ExitStatus { exit_status }) => {
                         if exit_status != 0 {
