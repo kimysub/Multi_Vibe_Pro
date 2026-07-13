@@ -308,7 +308,16 @@ export class Pane {
 
   private writeBytes(bytes: Uint8Array): void {
     if (this.backendId === null) return;
-    void invoke("write", { id: this.backendId, data: Array.from(bytes) });
+    const id = this.backendId;
+    invoke("write", { id, data: Array.from(bytes) }).catch((err) => {
+      // A silently-dropped keystroke is undebuggable from the UI ("input feels
+      // dead" with zero evidence). Surface the failure — unless the pane
+      // already moved on (closed / reconnected under a new backend id).
+      if (!this.closed && this.backendId === id) {
+        console.error("session write failed:", err);
+        this.showNotice(`input not delivered: ${err}`);
+      }
+    });
   }
 
   /** Public input sink for the router's dispatch (e.g. a ToDo paste). */

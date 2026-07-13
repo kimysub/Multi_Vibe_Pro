@@ -77,7 +77,11 @@
   messages, order preserved). New fixture flood test (200 packets: complete + ordered + < N/2
   events; pre-fix = exactly N). cargo 137/137. Flow-control/write-path/key-handler/pty hypotheses
   cleared with evidence (russh auto window-adjust confirmed in crate source).
-  - [ ] **on-device gate** — 실 SSH 서버에서 vim/htop 등 전체화면 앱 정상 동작 확인 (사용자).
+  - [ ] **on-device gate** — **0.1.0-22 이상** 설치 후 실 SSH 서버에서 vim/htop 확인 (사용자). -22가
+    첫 수정 포함 빌드 (2026-07-13 08:29 KST 릴리스; 이전 재테스트는 -21 이하로 추정됨). Rust 계층은
+    real-sshd 루프백 테스트(`real_sshd_vim_input_round_trips`, ignored)로 무죄 입증 완료. 여전히
+    재현 시 판별법: divider 드래그로 강제 리페인트 → 화면이 따라오면 출력 경로 문제, `:q⏎` 블라인드
+    입력으로 vim이 종료되면 입력은 살아있던 것.
 
 - [x] **Feedback round (2026-07-13)** — ① **reorder DnD → ⋯ menu Move up/down buttons** (draggable
   project rows regressed in-app dragging: the ToDo→pane drag died in the Tauri webview; rows are now

@@ -857,3 +857,97 @@ async fn session_output_flood_is_coalesced_and_intact() {
     session.close().await;
     fixture.shutdown().await;
 }
+
+// =====================================================================
+// REAL-sshd diagnosis harness (ignored by default; needs a loopback sshd)
+// =====================================================================
+
+/// End-to-end input-path proof against a REAL sshd + REAL vim, exercising the
+/// EXACT production spawn shape (request_pty "xterm-256color" + empty modes,
+/// request_shell, no tmux, resize after spawn). Typing reaches raw-mode vim iff
+/// the saved file round-trips. Setup (any box with sshd + /usr/bin/vim):
+///   D=$(mktemp -d); ssh-keygen -q -t ed25519 -f $D/host_key -N ""
+///   ssh-keygen -q -t ed25519 -f $D/client_key -N ""
+///   cp $D/client_key.pub $D/authorized_keys && chmod 600 $D/authorized_keys
+///   printf '%s\n' "Port 42731" "ListenAddress 127.0.0.1" "HostKey $D/host_key" \
+///     "PidFile $D/sshd.pid" "AuthorizedKeysFile $D/authorized_keys" \
+///     "StrictModes no" "UsePAM no" "PasswordAuthentication no" > $D/sshd_config
+///   /usr/sbin/sshd -f $D/sshd_config -E $D/sshd.log
+///   MVP_SSHD_PORT=42731 MVP_SSHD_USER=$USER MVP_SSHD_KEY=$D/client_key \
+///     cargo test --lib real_sshd_vim_input_round_trips -- --ignored
+#[tokio::test]
+#[ignore]
+async fn real_sshd_vim_input_round_trips() {
+    let port: u16 = std::env::var("MVP_SSHD_PORT")
+        .expect("MVP_SSHD_PORT")
+        .parse()
+        .expect("port number");
+    let user = std::env::var("MVP_SSHD_USER").expect("MVP_SSHD_USER");
+    let pem = std::fs::read_to_string(std::env::var("MVP_SSHD_KEY").expect("MVP_SSHD_KEY"))
+        .expect("read client key");
+    let key = crate::secrets::key_store::import_openssh_private_key(&pem, None).expect("parse key");
+
+    let tmp = TempStore::new();
+    let pool = ConnectionPool::new();
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let marker_file = format!("/tmp/mvp_vim_input_test_{}.txt", std::process::id());
+
+    // EXACT production shape (sidebar sends no persistent/tmux_id/launch_command).
+    let config = SshConfig {
+        host: "127.0.0.1".into(),
+        port,
+        username: user,
+        auth: AuthParams::Key(key),
+        cols: 120,
+        rows: 30,
+        root_directory: String::new(),
+        persistent: false,
+        tmux_id: None,
+        launch_command: None,
+    };
+    let session = SshSession::spawn_with_sink(config, &pool, tmp.shared(), decoding_sink(tx))
+        .await
+        .expect("spawn against real sshd");
+
+    // Mirror the frontend's authoritative post-spawn resize.
+    session.resize(120, 30).await.expect("resize");
+    tokio::time::sleep(Duration::from_millis(800)).await; // let the login shell settle
+
+    // Real vim, clean profile, writing a real file.
+    session
+        .write(format!("/usr/bin/vim -u NONE -N {marker_file}\n").as_bytes())
+        .await
+        .expect("launch vim");
+    let drew = await_marker(&mut rx, "~").await; // vim's empty-buffer tildes
+    assert!(drew.contains('~'), "vim never drew its alt-screen UI: {drew:?}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    // The user gesture under test: insert-mode typing, ESC, :wq.
+    session.write(b"iHELLO_FROM_MVP_123").await.expect("type");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    session.write(b"\x1b").await.expect("ESC");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    session.write(b":wq\r").await.expect(":wq");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    // Back at the shell: bracket the file contents with COMPUTED markers — the
+    // shell echoes the typed command verbatim, so any literal marker would match
+    // the echo before the real output arrives (the first version of this test
+    // failed exactly that way while vim had in fact saved the file).
+    session
+        .write(format!("echo \"RE\"\"SULT[$(cat {marker_file})]$((1300+37))\"\n").as_bytes())
+        .await
+        .expect("cat");
+    let seen = await_marker(&mut rx, "]1337").await;
+
+    session
+        .write(format!("rm -f {marker_file}\n").as_bytes())
+        .await
+        .ok();
+    session.close().await;
+
+    assert!(
+        seen.contains("RESULT[HELLO_FROM_MVP_123]1337"),
+        "typed input did NOT reach vim through the production SSH path; got: {seen:?}"
+    );
+}

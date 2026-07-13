@@ -2,6 +2,30 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-13 — Diagnosis round 2: SSH+vim input — Rust layer PROVEN good against a real sshd
+- **Report**: "여전히 ssh에서 vim 입력이 안 됨; local WSL은 정상" — after the coalescing fix landed.
+- **Decisive experiment**: stood up a REAL loopback sshd (non-root, ephemeral keys) and added
+  `real_sshd_vim_input_round_trips` (`ssh/tests.rs`, `#[ignore]`, self-contained setup recipe in the
+  doc comment) driving the EXACT production spawn shape (russh, `xterm-256color` + empty pty modes,
+  `request_shell`, no tmux — confirmed: `persistent` defaults false and the frontend never sets it)
+  against REAL vim: insert-mode typing → ESC → `:wq` → file content read back with computed markers
+  (a first version matched the shell's echo of the typed command — markers must be computed, e.g.
+  `$((1300+37))`, so only executed output can match). **PASS** — typed bytes incl. ESC reach raw-mode
+  vim and the file writes. The Rust/russh input path is exonerated with direct evidence.
+- **The WSL-vs-SSH asymmetry CONFIRMS the flood diagnosis** rather than refuting it: local panes
+  coalesce at ConPTY + the 32KB `READ_BUF`; only the SSH path emitted per-packet IPC events. vim's
+  redraw is the flood source; the shell isn't.
+- **Build timeline**: the first Windows build containing the coalescing fix is the rolling `latest`
+  **0.1.0-22** (published 2026-07-13 08:29 KST, run for `8f4c04e`). The re-test almost certainly ran
+  on ≤0.1.0-21, which contains no vim fix. Action: install ≥0.1.0-22 and re-test.
+- **Hardening while here** (`pane.ts` `writeBytes`): `invoke("write")` rejections were
+  `void`-swallowed — dead input with zero evidence. Failures now surface via `showNotice`
+  (guarded by a captured backend id so stale/reconnect rejections stay quiet).
+- **If -22 still fails, the discriminator**: drag a pane divider (forces refit + full redraw +
+  atlas rebuild) — if the vim screen catches up, the output path is wedging (renderer/parser);
+  if typing `:q⏎` blindly exits vim, input was alive all along.
+- **Evidence**: loopback test PASS; cargo 137/137 (+1 ignored diagnostic); npm build + 89/89.
+
 ## 2026-07-13 — Fix: SSH pane "froze" in vim — per-packet IPC flood on the SSH output path
 - **Report**: ssh 접속 후 vim을 열면 먹통 — "키 입력이 전달이 안 되는 느낌".
 - **Root cause** (`session/ssh_session.rs` `drive()`): every russh `ChannelMsg::Data` was forwarded
