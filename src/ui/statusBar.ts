@@ -4,6 +4,8 @@ export interface StatusBarState {
   projectName?: string | null;
   connectionKind?: string | null;
   paneCount?: number;
+  /** Focused pane's I/O counters, preformatted (null hides the segment). */
+  io?: string | null;
 }
 
 export class StatusBar {
@@ -11,6 +13,7 @@ export class StatusBar {
   private readonly projectSeg: HTMLElement;
   private readonly kindSeg: HTMLElement;
   private readonly panesSeg: HTMLElement;
+  private readonly ioSeg: HTMLElement;
 
   constructor(el: HTMLElement) {
     this.root = el;
@@ -24,11 +27,16 @@ export class StatusBar {
     this.panesSeg = document.createElement("span");
     this.panesSeg.className = "status-segment";
 
-    this.root.append(this.projectSeg, this.kindSeg, this.panesSeg);
+    this.ioSeg = document.createElement("span");
+    this.ioSeg.className = "status-segment";
+    this.ioSeg.title =
+      "Focused pane I/O — typed→backend / backend→screen bytes (⚠ = failed writes)";
+
+    this.root.append(this.projectSeg, this.kindSeg, this.panesSeg, this.ioSeg);
   }
 
   update(state: StatusBarState): void {
-    const { projectName, connectionKind, paneCount } = state;
+    const { projectName, connectionKind, paneCount, io } = state;
 
     if (projectName !== undefined) {
       // Use textContent (not innerHTML) — project names are user-controlled.
@@ -51,6 +59,11 @@ export class StatusBar {
       this.panesSeg.textContent =
         paneCount === 1 ? "1 pane" : `${paneCount} panes`;
       this.panesSeg.hidden = paneCount === 0;
+    }
+
+    if (io !== undefined) {
+      this.ioSeg.textContent = io ?? "";
+      this.ioSeg.hidden = !io;
     }
   }
 }

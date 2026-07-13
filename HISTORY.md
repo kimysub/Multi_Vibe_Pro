@@ -2,6 +2,31 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-13 — ToDo drag → pointer-based (webview DnD dropped) · status-bar I/O counters
+- **Report on 0.1.0-22**: ssh+vim still frozen (`:q⏎` shows no effect — though with a dead OUTPUT
+  path vim exiting is also invisible, so this stays ambiguous), and ToDo→pane drag STILL dead in
+  the app (browser-verified twice; `dragDropEnabled:false` is correctly placed per the Tauri 2
+  schema). Conclusion: the webview's native HTML5-DnD pipeline itself is unreliable in the packaged
+  app — stop depending on it.
+- **ToDo drag rewritten pointer-based** (`sidebar.ts` `beginTodoDrag`, `workstation.ts`
+  `dropTodoAt`/`highlightPaneAt`): pointerdown + 5px threshold (clicks stay clicks; checkbox/delete
+  guarded) → cursor-following ghost chip + live pane highlight → release hit-tests
+  `elementFromPoint → .pane` and types + pins exactly like the old drop handler. Window-bound
+  listeners (the divider-drag lesson) so mid-drag re-renders can't kill the gesture. The per-pane
+  HTML5 drop handlers and the MIME/encode/parse helpers are deleted (`todoDrag.ts` keeps only
+  `insertTextForTodo`); zero webview-DnD dependency remains in the app.
+- **Status-bar I/O counters** (`pane.ts` counters + `statusBar.ts` segment + `main.ts` 1s wiring):
+  the focused pane now shows `⇅ typed→backend / backend→screen ⚠failed-writes`. This makes the
+  vim-freeze class DIAGNOSABLE in the field: type into the frozen pane — if the left number grows,
+  input is alive and the problem is output-side rendering; if it doesn't, input is dying app-side.
+  (The write-failure notice from the previous round complements this.)
+- **Evidence**: build clean; unit tests 83/83 (encode/parse tests removed with the code);
+  **Playwright 11/11** — pointer drag pins the todo (chips 0→1), ghost + pane highlight live during
+  the drag, ghost/body state cleaned after; all prior checks (divider, fonts, reorder, picker) green.
+- **On-device gate**: next Windows build — ① ToDo drag must now work (it no longer touches the
+  webview DnD path at all); ② in a frozen ssh+vim, read the `⇅` counter while typing and report
+  which side moves — that single observation pins the remaining bug's layer.
+
 ## 2026-07-13 — Diagnosis round 2: SSH+vim input — Rust layer PROVEN good against a real sshd
 - **Report**: "여전히 ssh에서 vim 입력이 안 됨; local WSL은 정상" — after the coalescing fix landed.
 - **Decisive experiment**: stood up a REAL loopback sshd (non-root, ephemeral keys) and added

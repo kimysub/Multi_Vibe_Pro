@@ -33,7 +33,6 @@ import {
 import { Pane, SpawnConfig, FONT_MIN, FONT_MAX, FONT_DEFAULT } from "./term/pane";
 import { PaneRouter } from "./router";
 import { installShortcuts, ChordAction } from "./shortcuts";
-import { TODO_DND_MIME, parseTodoDrag } from "./ui/todoDrag";
 import { loadCatalog, Catalog, Project } from "./ipc";
 import { freshLocalProject } from "./ui/projectMutations";
 
@@ -180,45 +179,9 @@ export class Workstation {
     });
     el.appendChild(closeBtn);
 
-    // Drag & drop a ToDo from the sidebar onto THIS pane: type its text at the
-    // prompt (no Enter) and flash a badge naming it. The handlers are bound in
-    // this closure, so the drop always targets the pane it landed on — NOT the
-    // focused pane. Capture phase + preventDefault stops xterm's hidden <textarea>
-    // from swallowing the drop with the browser's default "insert dropped text".
-    const isTodoDrag = (e: DragEvent): boolean =>
-      !!e.dataTransfer && e.dataTransfer.types.includes(TODO_DND_MIME);
-    const onDragOver = (e: DragEvent): void => {
-      if (!isTodoDrag(e)) return;
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
-      el.classList.add("drag-over");
-    };
-    el.addEventListener("dragenter", onDragOver, true);
-    el.addEventListener("dragover", onDragOver, true);
-    el.addEventListener(
-      "dragleave",
-      (e) => {
-        // Only clear when the pointer actually leaves the pane (not when crossing
-        // between the pane's children, e.g. the xterm canvas/textarea).
-        if (!el.contains(e.relatedTarget as Node | null)) el.classList.remove("drag-over");
-      },
-      true,
-    );
-    el.addEventListener(
-      "drop",
-      (e) => {
-        if (!isTodoDrag(e)) return;
-        e.preventDefault();
-        el.classList.remove("drag-over");
-        const dt = e.dataTransfer;
-        const todo = dt ? parseTodoDrag((m) => dt.getData(m)) : null;
-        if (!todo) return;
-        pane.insertText(todo.text);
-        pane.pinTodo(todo.id, todo.text); // persistent pin at the pane top
-        this.router.focus(sessionId);
-      },
-      true,
-    );
+    // NOTE: the ToDo drop target is NO LONGER a DOM drag/drop handler here —
+    // the sidebar runs a pointer-based drag and calls dropTodoAt(x, y, todo)
+    // with the release coordinates (see that method for why).
 
     this.router.register(sessionId, {
       title: "Session",
@@ -545,6 +508,48 @@ export class Workstation {
   setFontFamily(family: string | null): void {
     this.fontFamily = family;
     for (const pane of this.panes.values()) pane.setFontFamily(family);
+  }
+
+  // MARK: - ToDo drop (pointer-drag from the sidebar)
+
+  /** The live pane element under a screen point, or null. The drag ghost is
+   *  pointer-events:none, so elementFromPoint sees through it. */
+  private paneElAt(x: number, y: number): HTMLElement | null {
+    const hit = document.elementFromPoint(x, y);
+    return hit instanceof Element ? hit.closest<HTMLElement>(".pane") : null;
+  }
+
+  /** Highlight the pane under (x, y) as the live drop target (clears others). */
+  highlightPaneAt(x: number, y: number): void {
+    const target = this.paneElAt(x, y);
+    for (const el of this.leafEls.values()) {
+      el.classList.toggle("drag-over", el === target);
+    }
+  }
+
+  /** Clear every drop-target highlight (drag cancelled / released off-pane). */
+  clearPaneHighlight(): void {
+    for (const el of this.leafEls.values()) el.classList.remove("drag-over");
+  }
+
+  /**
+   * Drop a ToDo at screen coordinates: TYPE its text at that pane's prompt (no
+   * Enter — type-only, never auto-runs) and PIN it at the pane top. This
+   * replaces the old per-pane HTML5 drop handlers: the webview's native DnD
+   * pipeline proved unreliable in the packaged app (drops never fired on
+   * Windows), so the sidebar drives a pointer drag and hands us the release
+   * point instead. Returns false when no live pane is under the point.
+   */
+  dropTodoAt(x: number, y: number, todo: { id: string; text: string }): boolean {
+    this.clearPaneHighlight();
+    const el = this.paneElAt(x, y);
+    const sessionId = el?.dataset.sessionId;
+    const pane = sessionId ? this.panes.get(sessionId) : undefined;
+    if (!sessionId || !pane) return false;
+    pane.insertText(todo.text);
+    pane.pinTodo(todo.id, todo.text); // persistent pin at the pane top
+    this.router.focus(sessionId);
+    return true;
   }
 
   // MARK: - Persistence

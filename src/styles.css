@@ -536,7 +536,8 @@ body {
 }
 
 /* ── ToDo drag & drop onto a pane ──────────────────────────────────────────── */
-/* Sidebar ToDo rows are draggable onto a pane. */
+/* Sidebar ToDo rows are POINTER-dragged onto a pane (sidebar.beginTodoDrag —
+   not HTML5 draggable; the webview's native DnD was unreliable in the app). */
 .todo-row {
   cursor: grab;
 }
@@ -599,6 +600,29 @@ body {
 .pane .xterm {
   box-sizing: border-box;
   padding-bottom: 4px;
+}
+
+/* Pointer-dragged ToDo: the cursor-following ghost chip + global drag state. */
+.todo-drag-ghost {
+  position: fixed;
+  z-index: 1000;
+  pointer-events: none;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background-color: #3b82f6;
+  color: #fff;
+  font-size: 12px;
+}
+
+body.todo-dragging,
+body.todo-dragging * {
+  cursor: copy !important;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 /* Draggable divider between a split's children. */

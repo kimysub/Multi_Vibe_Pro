@@ -28,7 +28,6 @@ import {
   deleteTodo,
   projectTodos,
 } from "./catalogStore";
-import { TODO_DND_MIME, encodeTodoDrag } from "./todoDrag";
 
 /** What the sidebar needs from the Workstation to switch projects (F1). */
 export interface SidebarWorkstation {
@@ -54,6 +53,13 @@ export interface SidebarWorkstation {
    * or deleted, so a ToDo pinned into a session by drag-drop stops being shown.
    */
   unpinTodoEverywhere(todoId: string): void;
+  /** Highlight the pane under the screen point as the live ToDo drop target. */
+  highlightPaneAt(x: number, y: number): void;
+  /** Clear every ToDo drop-target highlight (drag cancelled / off-pane release). */
+  clearPaneHighlight(): void;
+  /** Drop a ToDo at screen coords: type its text (no Enter) + pin it at that
+   *  pane. Returns false when no live pane is under the point. */
+  dropTodoAt(x: number, y: number, todo: { id: string; text: string }): boolean;
 }
 
 /** The connection types the creation flow offers. */
@@ -721,17 +727,17 @@ export class Sidebar {
       for (const todo of todos) {
         const item = el("li", "todo-row");
         if (todo.done) item.classList.add("done");
-        // Draggable onto a terminal pane (the pane's drop handler types the text).
-        // The custom MIME carries {id,text}; text/plain is a graceful fallback.
-        item.draggable = true;
-        item.addEventListener("dragstart", (e) => {
-          if (!e.dataTransfer) return;
-          e.dataTransfer.setData(
-            TODO_DND_MIME,
-            encodeTodoDrag({ id: todo.id, text: todo.text }),
-          );
-          e.dataTransfer.setData("text/plain", todo.text);
-          e.dataTransfer.effectAllowed = "copy";
+        // Pointer-drag onto a terminal pane types the text there (no Enter).
+        // Deliberately NOT HTML5 DnD: the webview's native drag pipeline proved
+        // unreliable in the packaged app (drops never fired on Windows even
+        // with dragDropEnabled:false), so this uses the same window-listener
+        // pointer pattern as the pane dividers. A plain click stays a click —
+        // the drag only starts past a small movement threshold.
+        item.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0) return;
+          // The checkbox and delete button keep their own click behavior.
+          if (e.target instanceof HTMLElement && e.target.closest("input, button")) return;
+          this.beginTodoDrag(e, { id: todo.id, text: todo.text });
         });
         const checkbox = el("input", "todo-checkbox");
         checkbox.type = "checkbox";
@@ -757,6 +763,55 @@ export class Sidebar {
     }
     block.append(list);
     return block;
+  }
+
+  /** Movement (px) before a ToDo press becomes a drag — clicks stay clicks. */
+  private static readonly TODO_DRAG_THRESHOLD = 5;
+
+  /** Pointer-based ToDo drag: a cursor-following ghost chip + live pane
+   *  highlight, dropped via hit-test on release (workstation.dropTodoAt).
+   *  Listeners live on WINDOW so a re-render mid-drag can't kill the gesture
+   *  (the divider-drag lesson). */
+  private beginTodoDrag(down: PointerEvent, todo: { id: string; text: string }): void {
+    const startX = down.clientX;
+    const startY = down.clientY;
+    let ghost: HTMLElement | null = null;
+
+    const finish = (): void => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      document.body.classList.remove("todo-dragging");
+      ghost?.remove();
+    };
+    const onMove = (e: PointerEvent): void => {
+      if (!ghost) {
+        if (
+          Math.hypot(e.clientX - startX, e.clientY - startY) < Sidebar.TODO_DRAG_THRESHOLD
+        ) {
+          return;
+        }
+        ghost = el("div", "todo-drag-ghost", todo.text);
+        document.body.append(ghost);
+        document.body.classList.add("todo-dragging");
+      }
+      e.preventDefault();
+      ghost.style.left = `${e.clientX + 10}px`;
+      ghost.style.top = `${e.clientY + 8}px`;
+      this.workstation.highlightPaneAt(e.clientX, e.clientY);
+    };
+    const onUp = (e: PointerEvent): void => {
+      const dragged = ghost !== null;
+      finish();
+      if (dragged) this.workstation.dropTodoAt(e.clientX, e.clientY, todo);
+    };
+    const onCancel = (): void => {
+      finish();
+      this.workstation.clearPaneHighlight();
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
   }
 
   /** A labelled text input appended to `form`; returns the input element. */

@@ -77,11 +77,19 @@
   messages, order preserved). New fixture flood test (200 packets: complete + ordered + < N/2
   events; pre-fix = exactly N). cargo 137/137. Flow-control/write-path/key-handler/pty hypotheses
   cleared with evidence (russh auto window-adjust confirmed in crate source).
-  - [ ] **on-device gate** — **0.1.0-22 이상** 설치 후 실 SSH 서버에서 vim/htop 확인 (사용자). -22가
-    첫 수정 포함 빌드 (2026-07-13 08:29 KST 릴리스; 이전 재테스트는 -21 이하로 추정됨). Rust 계층은
-    real-sshd 루프백 테스트(`real_sshd_vim_input_round_trips`, ignored)로 무죄 입증 완료. 여전히
-    재현 시 판별법: divider 드래그로 강제 리페인트 → 화면이 따라오면 출력 경로 문제, `:q⏎` 블라인드
-    입력으로 vim이 종료되면 입력은 살아있던 것.
+  - [ ] **on-device gate (갱신 2026-07-13)** — -22에서도 재현됨 (`:q⏎` 무반응 — 단, 출력사(死)면
+    vim 종료도 안 보이므로 이 관찰만으로 입력/출력 판별 불가). Rust 계층은 real-sshd 루프백으로 무죄
+    입증(`real_sshd_vim_input_round_trips`). **다음 빌드부터 상태바 `⇅ in/out` 카운터로 판별**:
+    먹통 vim에서 키 몇 개 입력 → 왼쪽(in)이 오르면 입력 생존=출력/렌더 문제, 안 오르면 입력이 앱에서
+    죽는 것. `⚠N`은 write invoke 실패 횟수. 이 한 가지 관찰이 남은 계층을 확정함.
+
+- [x] **ToDo 드래그 포인터 전환 + I/O 계기판 (2026-07-13)** — 앱(WebView2)에서 HTML5 DnD 드롭이
+  끝내 발화하지 않아(브라우저는 2회 검증 통과, `dragDropEnabled:false` 배치도 v2 스키마상 정상)
+  **웹뷰 네이티브 DnD 의존을 완전 제거**: todo 행 pointerdown→임계값→고스트 칩+pane 하이라이트→
+  release 히트테스트(`dropTodoAt`)로 타이핑+핀. MIME/encode/parse 및 pane HTML5 핸들러 삭제.
+  상태바에 포커스 pane `⇅ in/out ⚠err` 카운터 추가(입력사/출력사 현장 판별용). Playwright 11/11,
+  유닛 83/83.
+  - [ ] **on-device gate** — 다음 빌드에서 ToDo 드래그 동작 확인 (더 이상 웹뷰 DnD를 안 탐).
 
 - [x] **Feedback round (2026-07-13)** — ① **reorder DnD → ⋯ menu Move up/down buttons** (draggable
   project rows regressed in-app dragging: the ToDo→pane drag died in the Tauri webview; rows are now

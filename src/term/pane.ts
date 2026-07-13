@@ -116,6 +116,12 @@ export class Pane {
   private webglLost = false;
   /** Unsubscribe for the devicePixelRatio watcher (null after dispose). */
   private disposeDprWatch: (() => void) | null = null;
+  /** Cumulative I/O counters — surfaced in the status bar for the focused pane
+   *  so "input dead" vs "output dead" is OBSERVABLE in the running app (the
+   *  ssh+vim freeze investigation needed exactly this discriminator). */
+  private bytesInCount = 0;
+  private bytesOutCount = 0;
+  private writeErrorCount = 0;
 
   constructor(
     sessionId: string,
@@ -309,15 +315,27 @@ export class Pane {
   private writeBytes(bytes: Uint8Array): void {
     if (this.backendId === null) return;
     const id = this.backendId;
+    this.bytesInCount += bytes.length; // counted at the attempt: "the UI sent this"
     invoke("write", { id, data: Array.from(bytes) }).catch((err) => {
       // A silently-dropped keystroke is undebuggable from the UI ("input feels
       // dead" with zero evidence). Surface the failure — unless the pane
       // already moved on (closed / reconnected under a new backend id).
       if (!this.closed && this.backendId === id) {
+        this.writeErrorCount += 1;
         console.error("session write failed:", err);
         this.showNotice(`input not delivered: ${err}`);
       }
     });
+  }
+
+  /** Cumulative I/O counters (bytes typed → backend, bytes rendered ← backend,
+   *  failed write attempts). Read by the status bar for the focused pane. */
+  get ioStats(): { input: number; output: number; writeErrors: number } {
+    return {
+      input: this.bytesInCount,
+      output: this.bytesOutCount,
+      writeErrors: this.writeErrorCount,
+    };
   }
 
   /** Public input sink for the router's dispatch (e.g. a ToDo paste). */
@@ -375,7 +393,9 @@ export class Pane {
 
   private handleEvent(msg: SessionEvent): void {
     if (msg.kind === "output") {
-      this.term.write(base64ToBytes(msg.data));
+      const bytes = base64ToBytes(msg.data);
+      this.bytesOutCount += bytes.length;
+      this.term.write(bytes);
     } else if (msg.kind === "closed") {
       this.closed = true;
       this.backendId = null;

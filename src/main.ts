@@ -261,9 +261,29 @@ async function boot(): Promise<void> {
 
   // Update connection kind whenever the focused pane changes (the kind comes
   // from the pane's spawn config, which we read via workstation.paneFor).
+  let focusedPaneId: string | null = null;
   router.onFocusChange((id) => {
+    focusedPaneId = id;
     const pane = workstation.paneFor(id);
     const kind = pane?.config.kind ?? null;
     statusBar.update({ connectionKind: kind });
   });
+
+  // Diagnostics segment: the focused pane's cumulative I/O (typed→backend /
+  // backend→screen bytes). Makes "input dead" vs "output dead" OBSERVABLE in
+  // the running app: in a frozen full-screen program, type a few keys — if the
+  // left number grows the input path is alive and the problem is output-side;
+  // if it doesn't, input is dying app-side. ⚠N counts failed write invokes.
+  const fmtBytes = (n: number): string =>
+    n < 1024 ? String(n) : n < 1048576 ? `${(n / 1024).toFixed(1)}k` : `${(n / 1048576).toFixed(1)}M`;
+  setInterval(() => {
+    const pane = workstation.paneFor(focusedPaneId);
+    if (!pane) {
+      statusBar.update({ io: null });
+      return;
+    }
+    const { input, output, writeErrors } = pane.ioStats;
+    const warn = writeErrors > 0 ? ` ⚠${writeErrors}` : "";
+    statusBar.update({ io: `⇅ ${fmtBytes(input)}/${fmtBytes(output)}${warn}` });
+  }, 1000);
 }
