@@ -2,6 +2,24 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-13 — Feature: right-click copy/paste in a terminal pane (PuTTY-style)
+- **Request**: right-click a session → auto copy-or-paste — a selection copies immediately, no
+  selection pastes at the cursor.
+- **What · why**: a `contextmenu` listener on the stable pane container (`pane.ts`, ctor-bound once so
+  it survives a terminal resurrection, reads `this.term` late-bound) `preventDefault`s the browser
+  menu and calls a new PURE `handleRightClick(term, clip)` (`src/term/contextMenu.ts`): selection →
+  `clipboardWriteText(getSelection())` + `clearSelection()` (PuTTY clears after copy so a second
+  right-click pastes); no selection → `clipboardReadText()` → `term.paste(text)`. `term.paste` (not a
+  manual encode) is deliberate — it wraps the text in bracketed-paste markers when the app enabled
+  them, and paste is verbatim (multi-line preserved), unlike the newline-stripped ToDo insert.
+- **Clipboard read wiring**: new `ipc.clipboardReadText()` (Tauri clipboard-manager `readText` →
+  `navigator.clipboard.readText` fallback → null; never throws) + capability
+  `clipboard-manager:allow-read-text`. The decision logic is injected (TerminalSurface + ClipboardIO),
+  so it's unit-tested without a browser.
+- **Evidence**: build clean; unit tests 88/88 (5 new contextMenu cases); Playwright 14/14 (new check:
+  a dispatched `contextmenu` is `preventDefault`'d — no browser menu); `cargo check` validates the new
+  capability id at compile time (tauri-build).
+
 ## 2026-07-13 — vim freeze ROOT-CAUSED & fixed: xterm WriteBuffer parser wedge → terminal resurrection
 - **The dump cracked it.** A forensic dump from the frozen ssh+vim pane decoded to a COMPLETELY VALID
   byte stream — vim redraw, `:q` echoed, vim's alt-screen-exit (`?1049l`), and the bash prompt all

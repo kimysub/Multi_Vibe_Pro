@@ -83,6 +83,13 @@
     먹통 vim에서 키 몇 개 입력 → 왼쪽(in)이 오르면 입력 생존=출력/렌더 문제, 안 오르면 입력이 앱에서
     죽는 것. `⚠N`은 write invoke 실패 횟수. 이 한 가지 관찰이 남은 계층을 확정함.
 
+- [x] **세션 우클릭 copy/paste (PuTTY식, 2026-07-13)** — 터미널 pane 우클릭 시 선택 영역 있으면 즉시
+  복사+선택 해제, 없으면 커서에 붙여넣기(`term.paste`, bracketed-paste 자동). 순수 결정 로직
+  `src/term/contextMenu.ts`(주입식 TerminalSurface+ClipboardIO, 유닛 5건) + `ipc.clipboardReadText`
+  + capability `clipboard-manager:allow-read-text`. contextmenu는 컨테이너에 1회 바인딩(부활 후에도 유효),
+  브라우저 메뉴 억제. build clean, 유닛 88/88, Playwright 14/14, cargo check 0.
+  - [ ] **on-device gate** — 실제 앱에서 우클릭 복사/붙여넣기 동작 확인 (헤드리스는 클립보드 권한 제약).
+
 - [x] **vim freeze ROOT-CAUSED + 수정 (2026-07-13)** — 포렌식 덤프 판독으로 확정: 바이트는 전부
   정상 도착(vim 종료·프롬프트까지)인데 xterm이 alt 버퍼에 정지 → **xterm 6.0 WriteBuffer 파서 웨지**.
   파서 핸들러의 동기 예외가 `setTimeout` 콜백 밖으로 throw되어 `_innerWrite` 재스케줄이 끊기고,

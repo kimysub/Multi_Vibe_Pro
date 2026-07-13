@@ -4,7 +4,10 @@
 // commands land; the calls just reject at runtime until they exist.
 
 import { invoke } from "@tauri-apps/api/core";
-import { writeText as tauriWriteText } from "@tauri-apps/plugin-clipboard-manager";
+import {
+  writeText as tauriWriteText,
+  readText as tauriReadText,
+} from "@tauri-apps/plugin-clipboard-manager";
 import type { PaneLayoutJSON } from "./layout/paneLayout";
 import type { FileTarget } from "./filepanel/target";
 
@@ -114,6 +117,26 @@ export async function clipboardWriteText(text: string): Promise<boolean> {
     return false;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Read text from the OS clipboard (for right-click paste). Uses the Tauri
+ * clipboard-manager plugin when a backend is present; falls back to the browser
+ * Clipboard API otherwise. Returns null when no clipboard channel is available
+ * or it is empty — never throws.
+ */
+export async function clipboardReadText(): Promise<string | null> {
+  try {
+    if (isTauriAvailable()) {
+      return await tauriReadText();
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard?.readText) {
+      return await navigator.clipboard.readText();
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 

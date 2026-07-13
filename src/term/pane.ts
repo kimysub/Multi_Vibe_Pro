@@ -16,8 +16,9 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { invoke, Channel } from "@tauri-apps/api/core";
-import { isTauriAvailable } from "../ipc";
+import { isTauriAvailable, clipboardWriteText, clipboardReadText } from "../ipc";
 import { insertTextForTodo } from "../ui/todoDrag";
+import { handleRightClick } from "./contextMenu";
 
 /** Mirrors the Rust `SessionEvent` (serde tag = "kind", content = "data"). */
 type SessionEvent =
@@ -198,6 +199,23 @@ export class Pane {
     // is on the STABLE container (added once); the textarea listener is per-term
     // (re-added by buildTerminal, since the textarea is recreated).
     container.addEventListener("mousedown", () => this.onRequestFocus(this.sessionId));
+
+    // Right-click = PuTTY-style copy/paste (suppress the browser menu): a
+    // selection copies + clears; no selection pastes at the cursor. Bound once
+    // on the STABLE container and reads `this.term` late-bound, so it survives a
+    // terminal resurrection. (mousedown above already focuses the pane on the
+    // right-button press that precedes contextmenu.)
+    container.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      // Fire-and-forget: swallow any rejection so a disposal race (a resurrection
+      // during the `await clip.read()` window, leaving `this.term` disposed when
+      // paste runs) can't surface as an unhandled rejection — which the global
+      // error capture would otherwise log as spurious forensic noise.
+      void handleRightClick(this.term, {
+        write: clipboardWriteText,
+        read: clipboardReadText,
+      }).catch(() => {});
+    });
 
     // Keep the PTY size in lockstep with the container (drives window_change).
     // References `this.fit` late-bound, so it follows a resurrected terminal.
