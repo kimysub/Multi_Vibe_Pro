@@ -83,7 +83,17 @@
     먹통 vim에서 키 몇 개 입력 → 왼쪽(in)이 오르면 입력 생존=출력/렌더 문제, 안 오르면 입력이 앱에서
     죽는 것. `⚠N`은 write invoke 실패 횟수. 이 한 가지 관찰이 남은 계층을 확정함.
 
-- [x] **vim freeze 포위망: 렌더 워치독 + ⌖ 커서 + 원클릭 포렌식 (2026-07-13)** — 현장 관찰(카운터
+- [x] **vim freeze ROOT-CAUSED + 수정 (2026-07-13)** — 포렌식 덤프 판독으로 확정: 바이트는 전부
+  정상 도착(vim 종료·프롬프트까지)인데 xterm이 alt 버퍼에 정지 → **xterm 6.0 WriteBuffer 파서 웨지**.
+  파서 핸들러의 동기 예외가 `setTimeout` 콜백 밖으로 throw되어 `_innerWrite` 재스케줄이 끊기고,
+  이후 write는 큐에만 쌓임(영구 웨지; `reset()`도 WriteBuffer 미재생성). `tests/manual/xterm-wedge-repro`로
+  실 xterm 6.0.0에서 CSI/OSC/DCS 전부 `wedged=True recovered=True` 증명. 수정: 파서 워치독
+  (`onWriteParsed` 정체 감지) → **터미널 재생성**(새 WriteBuffer, 포이즌 미재생, SIGWINCH로 재그리기,
+  루프 방지 캡) + 전역 예외 캡처(다음 발생 시 정확한 throw 시퀀스 확보). 유닛 83/83, Playwright 13/13.
+  - [ ] **on-device gate** — 다음 빌드에서 ssh+vim이 몇 초 내 자동 복구되는지 확인. 여전히 캡처가
+    필요하면 ⇅ 덤프의 `recentErrors`(정확한 throw 시퀀스)를 붙여주면 xterm 업스트림 타깃 수정.
+
+- [x] **vim freeze 포위망(계기판): 렌더 워치독 + ⌖ 커서 + 원클릭 포렌식 (2026-07-13)** — 현장 관찰(카운터
   양쪽 다 증가 + 화면 정지)로 결함이 **xterm.js 내부**(파서 웨지 or 무이벤트 WebGL 사망)로 확정.
   ① 렌더 워치독: isContextLost 폴링 + "쓰기가 렌더보다 3s+ 앞서면" 기존 DOM 폴백으로 자동 강등
   (가시성 가드로 오탐 방지); ② 상태바 `⌖ r:c` = 버퍼 생존 신호 (움직이면 렌더러 문제 확정);

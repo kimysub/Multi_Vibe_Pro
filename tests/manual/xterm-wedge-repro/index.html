@@ -1,0 +1,42 @@
+<!doctype html><html><head><link rel="stylesheet" href="/node_modules/@xterm/xterm/css/xterm.css"></head>
+<body><div id="t" style="width:600px;height:300px"></div>
+<script src="/node_modules/@xterm/xterm/lib/xterm.js"></script>
+<script>
+window.__errs = [];
+window.addEventListener("error", e => window.__errs.push(String(e.message || e.error)));
+window.addEventListener("unhandledrejection", e => window.__errs.push("rej:"+String(e.reason)));
+function lineText(term, row){ const l = term.buffer.active.getLine(row); return l ? l.translateToString(true) : ""; }
+function screenHas(term, needle){
+  for (let i=0;i<term.rows;i++){ if (lineText(term,i).includes(needle)) return true; } return false;
+}
+window.__run = async (trigger) => {
+  window.__errs = []; // per-run, so each trigger reports only its own throw
+  const el = document.getElementById("t");
+  el.replaceChildren();
+  let term = new Terminal({ allowProposedApi:true, rows:20, cols:60 });
+  term.open(el);
+  // register a throwing handler per the trigger kind
+  if (trigger==="csi") term.parser.registerCsiHandler({final:'z'}, () => { throw new Error("POISON_CSI"); });
+  if (trigger==="osc") term.parser.registerOscHandler(9999, () => { throw new Error("POISON_OSC"); });
+  if (trigger==="dcs") term.parser.registerDcsHandler({intermediates:'',final:'z'}, { hook(){}, put(){ throw new Error("POISON_DCS"); }, unhook(){ return true; } });
+  await new Promise(r => term.write("BEFORE_WEDGE\r\n", r));
+  const seq = trigger==="csi" ? "\x1b[z" : trigger==="osc" ? "\x1b]9999;x\x07" : "\x1bPz junk \x1b\\";
+  // write the poison, then more visible data
+  term.write(seq);
+  let parsedAfter = false;
+  term.write("AFTER_WEDGE_MARKER\r\n", () => { parsedAfter = true; });
+  await new Promise(r => setTimeout(r, 300));
+  const wedged = !screenHas(term, "AFTER_WEDGE_MARKER") && !parsedAfter;
+
+  // RECOVERY: rebuild the terminal (fresh WriteBuffer), no replay of poison
+  term.dispose();
+  el.querySelectorAll(".xterm").forEach(n=>n.remove());
+  term = new Terminal({ allowProposedApi:true, rows:20, cols:60 });
+  term.open(el);
+  let recoveredParsed = false;
+  await new Promise(r => term.write("RECOVERED_MARKER\r\n", () => { recoveredParsed = true; r(); }));
+  await new Promise(r => setTimeout(r, 100));
+  const recovered = screenHas(term, "RECOVERED_MARKER") && recoveredParsed;
+  return { trigger, wedged, recovered, errs: window.__errs.slice() };
+};
+</script></body></html>

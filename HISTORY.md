@@ -2,6 +2,36 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-13 — vim freeze ROOT-CAUSED & fixed: xterm WriteBuffer parser wedge → terminal resurrection
+- **The dump cracked it.** A forensic dump from the frozen ssh+vim pane decoded to a COMPLETELY VALID
+  byte stream — vim redraw, `:q` echoed, vim's alt-screen-exit (`?1049l`), and the bash prompt all
+  arrived — yet xterm sat at `buffer:"alternate"`, cursor frozen `0:0`, the exit sequence
+  received-but-unparsed 4s later, and `webglLost:true` (a renderer swap had already happened and did
+  NOT help). So bytes reached `term.write()` and the PARSER stopped, not the renderer.
+- **Root cause (proven, not guessed).** Decompiling the bundled xterm 6.0.0 `WriteBuffer`: `_innerWrite`
+  runs the parser (`_action`) from a `setTimeout` callback; a **synchronous throw in a parse handler**
+  escapes that callback before the drain re-schedules itself, and since every later `write()` sees a
+  non-empty buffer it only pushes — `_innerWrite` is never called again. Permanent wedge; bytes pile up
+  unparsed; `onWriteParsed` stops. `CoreTerminal.reset()` does NOT recreate the WriteBuffer, so only a
+  fresh `Terminal` recovers. Reproduced against the real bundled xterm 6.0.0 in
+  `tests/manual/xterm-wedge-repro/`: CSI/OSC/DCS handler throws all give `wedged=True recovered=True`,
+  and the throw surfaces as an uncaught `window` error.
+- **Why WSL was fine, SSH froze**: same as the flood asymmetry — the poison is a sequence in the remote
+  (DGX/nvidia) output that xterm 6.0's parser throws on; the local path never carried it.
+- **Fix** (`src/term/pane.ts`): (1) a **parser watchdog** — `onWriteParsed` is the liveness signal;
+  writes running >2s ahead of the last parse (while output flows) = wedge. (2) **`resurrectTerminal`** —
+  rebuild the xterm `Terminal` in place (fresh WriteBuffer, no poison chunk), keeping the backend
+  session / container / observers / pins; NO replay of the poisoned bytes; nudge the remote to repaint
+  with a resize wobble (two SIGWINCHs). Anti-loop cap (3 rebuilds / 30s) then a notice. (3) **global
+  uncaught-error capture** surfaced in the diagnostic dump, so the next occurrence carries the exact
+  throwing sequence + stack for an upstream-targeted fix. `buildTerminal()` was factored out so the
+  constructor and resurrection share one wiring path; container-scoped wiring stays late-bound and
+  follows the rebuilt terminal.
+- **Evidence**: `tests/manual/xterm-wedge-repro` wedged=True recovered=True (CSI/OSC/DCS) against real
+  xterm 6.0.0; build clean; unit 83/83; Playwright app suite 13/13.
+- **Follow-up**: the capture yields the exact throwing sequence on the next field freeze → report/patch
+  the specific xterm 6.0 parser bug (the durable upstream fix); resurrection is the resilience floor.
+
 ## 2026-07-13 — vim freeze cornered: render watchdog + cursor readout + one-click byte forensics
 - **Field result (decisive)**: with the I/O counters live, the user reports BOTH numbers grow while
   the frozen ssh+vim pane stays stuck — and the pointer-rewritten ToDo drag now works. So bytes

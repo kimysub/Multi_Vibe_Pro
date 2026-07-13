@@ -68,17 +68,35 @@ export const FONT_DEFAULT = 13;
 export const FONT_STACK_DEFAULT =
   "'D2Coding', 'Menlo', 'Consolas', 'DejaVu Sans Mono', monospace";
 
-/** Render-watchdog cadence and thresholds (see the constructor block). */
+/** Render-watchdog cadence and thresholds (see `watchdogTick`). */
 const RENDER_WATCHDOG_PERIOD_MS = 2000;
 /** Writes this far ahead of the last render = the renderer is wedged. Normal
  *  render latency is a frame (~16ms); 3s of parsed-but-unpainted data is
  *  unambiguous. */
 const RENDER_STALL_MS = 3000;
+/**
+ * Writes this far ahead of the last `onWriteParsed` = the PARSER is wedged.
+ * Confirmed root cause of the ssh+vim freeze: xterm 6.0's WriteBuffer runs the
+ * parser from a `setTimeout` callback; a SYNCHRONOUS throw in a parse handler
+ * escapes that callback before the drain re-schedules itself, so `_innerWrite`
+ * is never called again and every later `write()` (buffer already non-empty)
+ * just piles up unparsed. Bytes flow in, the screen freezes, and switching the
+ * renderer can't help because the BUFFER itself is stuck. `onWriteParsed`
+ * stops firing at that instant, which is exactly what this watches. Only a
+ * fresh Terminal (new WriteBuffer, no poison chunk at its head) recovers —
+ * `reset()` does NOT recreate the WriteBuffer.
+ */
+const PARSER_STALL_MS = 2000;
 /** Only act while output is (recently) flowing — a stale gap on an idle pane
  *  is history, not a live stall. */
 const RECENT_WRITE_MS = 6000;
 /** Diagnostic ring capacity: the tail of raw received bytes kept per pane. */
 const OUT_RING_CAP = 16 * 1024;
+/** Anti-loop bound for parser-wedge resurrection: at most this many rebuilds
+ *  within the window before we stop and tell the user (a server re-sending a
+ *  poison sequence — e.g. a full-screen redraw — would otherwise loop). */
+const RESURRECT_MAX = 3;
+const RESURRECT_WINDOW_MS = 30_000;
 
 function base64ToBytes(b64: string): Uint8Array {
   const binary = atob(b64);
@@ -98,12 +116,17 @@ export interface PaneCallbacks {
 /**
  * A live terminal pane. Created ONCE per frontend session id; the layout moves
  * its `container` element around the DOM and resizes it, but never recreates it.
+ * The xterm `Terminal` inside CAN be rebuilt in place (resurrectTerminal) to
+ * recover from a wedged parser — the container, backend session, and observers
+ * are stable across that.
  */
 export class Pane {
   readonly sessionId: string;
   readonly container: HTMLElement;
-  private readonly term: Terminal;
-  private readonly fit: FitAddon;
+  /** The xterm terminal. NOT readonly: `resurrectTerminal` swaps in a fresh one
+   *  to recover from a wedged WriteBuffer. */
+  private term!: Terminal;
+  private fit!: FitAddon;
   /** The Rust->JS event stream. Created lazily on first spawn — its constructor
    *  touches `window.__TAURI_INTERNALS__`, which is absent in a plain browser. */
   private channel: Channel<SessionEvent> | null = null;
@@ -134,18 +157,26 @@ export class Pane {
   private bytesInCount = 0;
   private bytesOutCount = 0;
   private writeErrorCount = 0;
-  /** Render-watchdog state: timestamps of the last parsed write and the last
-   *  actual render. Field evidence (counters growing while the screen froze)
-   *  proved bytes reach term.write() and never paint — the failure lives in
-   *  the render pipeline, so the watchdog watches exactly that gap. */
+  /** Watchdog timestamps: last write in, last render out, last parse drained.
+   *  Field evidence — both I/O counters growing while the screen stayed frozen
+   *  AND a renderer swap not helping — pinned the failure to the PARSER (writes
+   *  reach the WriteBuffer, `onWriteParsed` stops), which `lastParsedAt` tracks. */
   private lastWriteAt = 0;
   private lastRenderAt = 0;
-  private renderWatchdog: number | null = null;
+  private lastParsedAt = 0;
+  private watchdog: number | null = null;
   /** Ring of the most recent RAW output bytes (diagnostic dump): when a pane
    *  wedges in the field, the tail of this ring IS the byte stream that did
    *  it — copyable via the status-bar ⇅ segment for offline forensics. */
   private readonly outChunks: Uint8Array[] = [];
   private outChunksBytes = 0;
+  /** Terminal-resurrection bookkeeping (parser-wedge recovery). */
+  private resurrections = 0;
+  private resurrectTimes: number[] = [];
+  private resurrecting = false;
+  /** Set once the resurrection cap is hit, so we stop looping on a server that
+   *  keeps re-sending a poison sequence. */
+  private parserRecoveryGaveUp = false;
 
   constructor(
     sessionId: string,
@@ -158,20 +189,60 @@ export class Pane {
     this.spawnConfig = spawn;
     this.onRequestFocus = callbacks.onRequestFocus;
 
-    this.term = new Terminal({
-      fontFamily: FONT_STACK_DEFAULT,
+    installGlobalErrorCapture(); // captures the parser throw for the diagnostic dump
+
+    this.lastParsedAt = Date.now();
+    this.buildTerminal();
+
+    // Focus the pane on any interaction with its surface. The mousedown listener
+    // is on the STABLE container (added once); the textarea listener is per-term
+    // (re-added by buildTerminal, since the textarea is recreated).
+    container.addEventListener("mousedown", () => this.onRequestFocus(this.sessionId));
+
+    // Keep the PTY size in lockstep with the container (drives window_change).
+    // References `this.fit` late-bound, so it follows a resurrected terminal.
+    this.observer = new ResizeObserver(() => {
+      if (!this.closed && this.container.clientWidth > 0 && this.container.clientHeight > 0) {
+        this.fit.fit();
+        this.repaintAfterFit();
+      }
+    });
+    this.observer.observe(container);
+
+    // A devicePixelRatio change (window moved to a different-DPI display, OS
+    // zoom) leaves the glyph texture atlas rasterized at the OLD ratio — glyphs
+    // render scaled/blurry until it is rebuilt. Refit: fit + clearTextureAtlas
+    // + full refresh (repaintAfterFit).
+    this.disposeDprWatch = watchDpr(() => this.refit());
+
+    this.watchdog = window.setInterval(() => this.watchdogTick(), RENDER_WATCHDOG_PERIOD_MS);
+  }
+
+  /** Build (or REBUILD) the xterm terminal + addons + event wiring into the
+   *  container. Called from the constructor and from `resurrectTerminal`. Only
+   *  term-scoped state lives here; container-scoped wiring (mousedown, observer,
+   *  dpr watch, watchdog) is set up once in the constructor and survives a
+   *  rebuild because it references `this.*` late-bound. */
+  private buildTerminal(): void {
+    const term = new Terminal({
+      // Preserve a user font override across a rebuild (setFontFamily mirrors the
+      // resolved stack onto the container dataset).
+      fontFamily: this.container.dataset.terminalFont || FONT_STACK_DEFAULT,
       fontSize: this.fontSize,
       cursorBlink: true,
       allowProposedApi: true,
       theme: { background: "#1e1e1e", foreground: "#e6e6e6" },
     });
+    this.term = term;
 
     this.fit = new FitAddon();
-    this.term.loadAddon(this.fit);
-    this.term.open(container);
+    term.loadAddon(this.fit);
+    term.open(this.container);
 
     // GPU rendering with a graceful DOM fallback (plan W0 AC2). On a GPU-context
     // loss we permanently switch to the DOM renderer (recoverFromWebglLoss).
+    this.webgl = null;
+    this.webglLost = false;
     try {
       const webgl = new WebglAddon();
       // The addon's onContextLoss is gated 3s behind a restore timeout, so it is
@@ -179,7 +250,7 @@ export class Pane {
       // Hook it as the fallback path; the raw `webglcontextlost` listener below is
       // the instant path. Both funnel through one idempotent recovery.
       webgl.onContextLoss(() => this.recoverFromWebglLoss("addon onContextLoss (3s)"));
-      this.term.loadAddon(webgl);
+      term.loadAddon(webgl);
       this.webgl = webgl;
       // INSTANT recovery: the GPU surface blanks the moment `webglcontextlost`
       // fires (the addon only reacts 3s later). Recover on the raw canvas event so
@@ -187,7 +258,9 @@ export class Pane {
       // one frame later (the WebGL canvas exists after the first paint) and defer
       // the recovery another frame so we never dispose the addon mid-event-dispatch.
       requestAnimationFrame(() => {
-        if (this.closed) return;
+        // Bail if the pane closed OR a resurrection already swapped in a newer
+        // terminal — this stale rAF would otherwise attach a redundant listener.
+        if (this.closed || this.term !== term) return;
         this.container
           .querySelectorAll<HTMLCanvasElement>(".xterm-screen canvas")
           .forEach((canvas) =>
@@ -207,17 +280,14 @@ export class Pane {
 
     this.fit.fit();
 
-    // The Rust->JS output Channel is created lazily in spawn() (its constructor
-    // touches the Tauri runtime, which is absent in a browser preview).
-
     // Input: UTF-8 keystrokes.
-    this.term.onData((data) => {
+    term.onData((data) => {
       this.writeBytes(new TextEncoder().encode(data));
     });
 
     // Binary input (mouse reports, some paste modes) is latin1/8-bit — do NOT
     // re-encode as UTF-8 (plan finding m3).
-    this.term.onBinary((data) => {
+    term.onBinary((data) => {
       const bytes = new Uint8Array(data.length);
       for (let i = 0; i < data.length; i++) {
         bytes[i] = data.charCodeAt(i) & 0xff;
@@ -225,60 +295,147 @@ export class Pane {
       this.writeBytes(bytes);
     });
 
-    this.term.onResize(({ cols, rows }) => {
+    term.onResize(({ cols, rows }) => {
       if (this.backendId !== null) {
         void invoke("resize", { id: this.backendId, cols, rows });
       }
     });
 
-    // Focus the pane on any interaction with its surface.
-    const requestFocus = () => this.onRequestFocus(this.sessionId);
-    container.addEventListener("mousedown", requestFocus);
-    this.term.textarea?.addEventListener("focus", requestFocus);
-
-    // Keep the PTY size in lockstep with the container (drives window_change).
-    this.observer = new ResizeObserver(() => {
-      if (!this.closed && this.container.clientWidth > 0 && this.container.clientHeight > 0) {
-        this.fit.fit();
-        this.repaintAfterFit();
-      }
-    });
-    this.observer.observe(container);
-
-    // A devicePixelRatio change (window moved to a different-DPI display, OS
-    // zoom) leaves the glyph texture atlas rasterized at the OLD ratio — glyphs
-    // render scaled/blurry until it is rebuilt. Refit: fit + clearTextureAtlas
-    // + full refresh (repaintAfterFit).
-    this.disposeDprWatch = watchDpr(() => this.refit());
-
-    // RENDER WATCHDOG. The GPU pipeline can die WITHOUT dispatching
-    // webglcontextlost (observed webview behavior): bytes keep parsing but no
-    // frame ever paints — the pane looks frozen while both I/O counters grow.
-    // Two probes, both funneling into the proven DOM-renderer fallback:
-    //   1) poll the canvas context directly (a reset that skipped the event);
-    //   2) writes flowing but onRender silent for RENDER_STALL — only while
-    //      the pane is actually visible (hidden panes legitimately skip
-    //      renders) and the tab is foreground (rAF throttling).
-    this.term.onRender(() => {
+    // Watchdog liveness signals. onRender = the frame painted; onWriteParsed =
+    // the WriteBuffer drained (the PARSER-liveness signal, the key one for the
+    // freeze). Both are core events, so they fire on either renderer.
+    term.onRender(() => {
       this.lastRenderAt = Date.now();
     });
-    this.renderWatchdog = window.setInterval(() => {
-      if (this.closed || this.webgl === null || this.webglLost) return;
-      if (document.hidden || this.container.offsetParent === null) return;
-      const canvas = this.container.querySelector<HTMLCanvasElement>(".xterm-screen canvas");
-      const gl = canvas ? (canvas.getContext("webgl2") ?? canvas.getContext("webgl")) : null;
-      if (gl && gl.isContextLost()) {
-        this.recoverFromWebglLoss("render watchdog: isContextLost with no event");
-        return;
+    term.onWriteParsed(() => {
+      this.lastParsedAt = Date.now();
+    });
+
+    term.textarea?.addEventListener("focus", () => this.onRequestFocus(this.sessionId));
+  }
+
+  /** Watchdog tick (every RENDER_WATCHDOG_PERIOD_MS). Two independent probes,
+   *  ordered PARSER-first because a parser wedge also stalls rendering (and a
+   *  renderer swap can't fix a stuck buffer): */
+  private watchdogTick(): void {
+    if (this.closed) return;
+    // Hidden panes legitimately skip renders; a background tab throttles rAF.
+    if (document.hidden || this.container.offsetParent === null) return;
+    const now = Date.now();
+
+    // PARSER wedge — independent of the renderer. Writes are arriving but the
+    // WriteBuffer stopped draining (onWriteParsed went silent): rebuild the
+    // terminal. Skipped once we've given up (repeated wedges).
+    if (
+      !this.parserRecoveryGaveUp &&
+      this.lastWriteAt - this.lastParsedAt > PARSER_STALL_MS &&
+      now - this.lastWriteAt < RECENT_WRITE_MS
+    ) {
+      this.resurrectTerminal("parser wedge: writes without onWriteParsed");
+      return;
+    }
+
+    // RENDER wedge — only while WebGL is live. The GPU pipeline can die without
+    // dispatching webglcontextlost; poll the context, and treat writes-without-
+    // renders as a stall. Both funnel into the proven DOM-renderer fallback.
+    if (this.webgl === null || this.webglLost) return;
+    const canvas = this.container.querySelector<HTMLCanvasElement>(".xterm-screen canvas");
+    const gl = canvas ? (canvas.getContext("webgl2") ?? canvas.getContext("webgl")) : null;
+    if (gl && gl.isContextLost()) {
+      this.recoverFromWebglLoss("render watchdog: isContextLost with no event");
+      return;
+    }
+    // The writes-without-renders heuristic must NOT run once parser recovery has
+    // given up: a wedged parser produces exactly that signature, and a spurious
+    // webgl→DOM switch would stamp a misleading `webglLost:true` on the forensic
+    // dump (the whole point of this path is a clean upstream root-cause). The
+    // isContextLost poll above stays unconditional — that's a real GPU signal.
+    if (
+      !this.parserRecoveryGaveUp &&
+      this.lastWriteAt - this.lastRenderAt > RENDER_STALL_MS &&
+      now - this.lastWriteAt < RECENT_WRITE_MS
+    ) {
+      this.recoverFromWebglLoss("render watchdog: writes without renders");
+    }
+  }
+
+  /**
+   * Recover from a wedged parser by REBUILDING the xterm terminal in place. The
+   * WriteBuffer has a poison chunk at its head that re-throws on every drain, so
+   * only a fresh Terminal recovers (see PARSER_STALL_MS). The backend session,
+   * container, observers, watchdog, and pinned ToDos all survive. We do NOT
+   * replay the historical bytes — they contain the poison — so instead we nudge
+   * the remote to redraw onto the fresh screen with a resize wobble (two
+   * SIGWINCHs), which a full-screen app repaints in response to.
+   */
+  private resurrectTerminal(reason: string): void {
+    if (this.closed || this.resurrecting) return;
+
+    // Anti-loop: bound rebuilds within a window. A server re-sending a poison
+    // sequence (e.g. a vim redraw) would otherwise wedge the fresh terminal
+    // again and again.
+    const now = Date.now();
+    this.resurrectTimes = this.resurrectTimes.filter((t) => now - t < RESURRECT_WINDOW_MS);
+    if (this.resurrectTimes.length >= RESURRECT_MAX) {
+      this.parserRecoveryGaveUp = true;
+      this.showNotice(
+        "Terminal wedged repeatedly — click the ⇅ status bar to copy diagnostics.",
+      );
+      return;
+    }
+    this.resurrectTimes.push(now);
+    this.resurrections += 1;
+    this.resurrecting = true;
+    console.warn(
+      `[pane ${this.sessionId}] resurrecting terminal (${reason}); count=${this.resurrections}`,
+    );
+
+    // `finally` so a throw in buildTerminal/refit (e.g. term.open on a detached
+    // container) can't latch `resurrecting` and permanently block recovery.
+    try {
+      // Tear down ONLY the wedged terminal + its GPU addon; keep everything else.
+      try {
+        this.webgl?.dispose();
+      } catch {
+        /* addon may already be gone after a webgl loss */
       }
-      const now = Date.now();
-      if (
-        this.lastWriteAt - this.lastRenderAt > RENDER_STALL_MS &&
-        now - this.lastWriteAt < RECENT_WRITE_MS
-      ) {
-        this.recoverFromWebglLoss("render watchdog: writes without renders");
+      this.webgl = null;
+      try {
+        this.term.dispose();
+      } catch {
+        /* best effort */
       }
-    }, RENDER_WATCHDOG_PERIOD_MS);
+      // Remove xterm's own DOM the disposed term may have left; preserve OUR
+      // overlays (pin strip, reconnect banner).
+      this.container.querySelectorAll(".xterm").forEach((n) => n.remove());
+
+      this.buildTerminal();
+
+      // Reset liveness timers so the fresh terminal isn't immediately re-flagged
+      // (lastWriteAt = 0 keeps the RECENT_WRITE gate shut until real output flows).
+      this.lastParsedAt = now;
+      this.lastRenderAt = now;
+      this.lastWriteAt = 0;
+
+      this.refit();
+      this.renderPins();
+
+      // Nudge the remote to redraw: a full-screen (alt-screen) app repaints on a
+      // real terminal event, so wobble the PTY size (rows-1 → rows) to emit
+      // SIGWINCH twice and redraw at the correct final size onto the fresh
+      // screen. A NORMAL-buffer wedge (plain shell) has no such trigger — that
+      // pane stays blank (scrollback lost) until the next output; still strictly
+      // better than a permanent freeze, and the field case is alt-screen.
+      if (this.backendId !== null && this.term.rows > 1) {
+        const id = this.backendId;
+        const cols = this.term.cols;
+        const rows = this.term.rows;
+        void invoke("resize", { id, cols, rows: rows - 1 });
+        void invoke("resize", { id, cols, rows });
+      }
+    } finally {
+      this.resurrecting = false;
+    }
   }
 
   /** After a fit, the WebGL texture atlas can desync (xterm renders black cells
@@ -346,6 +503,11 @@ export class Pane {
       onEvent: this.channel,
     });
     this.backendId = id;
+    // A fresh session (initial spawn OR reconnect) re-arms parser recovery: the
+    // give-up latch and the rebuild-rate window are per-session, so a new
+    // connection that fixed the underlying cause isn't left unprotected.
+    this.parserRecoveryGaveUp = false;
+    this.resurrectTimes = [];
 
     // Authoritative connect-time resync: the remote PTY was created at the size
     // xterm reported when `spawn()` was called, but that size may be wrong — the
@@ -408,9 +570,10 @@ export class Pane {
     }
   }
 
-  /** One-shot forensic snapshot: counters, cursor/buffer state, renderer
-   *  state, and the base64 tail of the RAW bytes the backend delivered — the
-   *  exact stream that produced whatever the pane currently shows. */
+  /** One-shot forensic snapshot: counters, cursor/buffer state, renderer +
+   *  parser state, recent uncaught errors (the parser throw that wedges the
+   *  WriteBuffer lands here), and the base64 tail of the RAW bytes the backend
+   *  delivered — the exact stream that produced whatever the pane shows. */
   diagnosticDump(): string {
     const merged = new Uint8Array(this.outChunksBytes);
     let off = 0;
@@ -421,6 +584,7 @@ export class Pane {
     let bin = "";
     for (const byte of merged) bin += String.fromCharCode(byte);
     const b = this.term.buffer.active;
+    const now = Date.now();
     return JSON.stringify({
       kind: this.spawnConfig.kind ?? "local",
       cols: this.term.cols,
@@ -430,9 +594,13 @@ export class Pane {
       buffer: this.term.buffer.active === this.term.buffer.alternate ? "alternate" : "normal",
       webgl: this.webgl !== null,
       webglLost: this.webglLost,
-      msSinceLastWrite: this.lastWriteAt ? Date.now() - this.lastWriteAt : null,
-      msSinceLastRender: this.lastRenderAt ? Date.now() - this.lastRenderAt : null,
+      resurrections: this.resurrections,
+      parserRecoveryGaveUp: this.parserRecoveryGaveUp,
+      msSinceLastWrite: this.lastWriteAt ? now - this.lastWriteAt : null,
+      msSinceLastRender: this.lastRenderAt ? now - this.lastRenderAt : null,
+      msSinceLastParsed: this.lastParsedAt ? now - this.lastParsedAt : null,
       fontFamily: this.term.options.fontFamily,
+      recentErrors: recentGlobalErrors(),
       tailBase64: btoa(bin),
     });
   }
@@ -626,7 +794,8 @@ export class Pane {
         ? `'${trimmed}', ${FONT_STACK_DEFAULT}`
         : FONT_STACK_DEFAULT;
     // xterm draws glyphs on canvas, so the active font is otherwise invisible
-    // in the DOM — mirror it as a data attribute (inspectable in devtools).
+    // in the DOM — mirror it as a data attribute (inspectable in devtools, and
+    // the source of truth a resurrected terminal reads back).
     this.container.dataset.terminalFont = stack;
     if (this.term.options.fontFamily === stack) return;
     this.term.options.fontFamily = stack;
@@ -643,9 +812,9 @@ export class Pane {
     this.observer.disconnect();
     this.disposeDprWatch?.();
     this.disposeDprWatch = null;
-    if (this.renderWatchdog !== null) {
-      window.clearInterval(this.renderWatchdog);
-      this.renderWatchdog = null;
+    if (this.watchdog !== null) {
+      window.clearInterval(this.watchdog);
+      this.watchdog = null;
     }
     if (this.backendId !== null) {
       void invoke("close", { id: this.backendId });
@@ -684,4 +853,46 @@ function watchDpr(cb: () => void): () => void {
     disposed = true;
     mql?.removeEventListener("change", onChange);
   };
+}
+
+// ── Global uncaught-error capture (parser-throw forensics) ────────────────────
+// xterm 6.0's WriteBuffer runs the parser from a `setTimeout`/microtask, so a
+// synchronous throw in a parse handler surfaces as an UNCAUGHT window error —
+// not something a try/catch around `term.write()` can see. We keep a small ring
+// of recent uncaught errors so the diagnostic dump carries the actual throw
+// (message + stack) that wedged the buffer, turning a field freeze into a
+// root-causable report. The ring is app-wide (one module singleton), so a
+// pane's dump may include an error triggered by another pane — acceptable for
+// forensics, but read `recentErrors` with that in mind.
+
+interface CapturedError {
+  at: number;
+  message: string;
+  stack?: string;
+}
+
+const GLOBAL_ERRORS: CapturedError[] = [];
+const GLOBAL_ERR_CAP = 8;
+const STACK_CAP = 2000;
+let errorCaptureInstalled = false;
+
+function installGlobalErrorCapture(): void {
+  if (errorCaptureInstalled || typeof window === "undefined") return;
+  errorCaptureInstalled = true;
+  const push = (message: string, stack?: string): void => {
+    GLOBAL_ERRORS.push({ at: Date.now(), message, stack: stack?.slice(0, STACK_CAP) });
+    while (GLOBAL_ERRORS.length > GLOBAL_ERR_CAP) GLOBAL_ERRORS.shift();
+  };
+  window.addEventListener("error", (e: ErrorEvent) => {
+    push(String(e.message || e.error || "error"), e.error?.stack);
+  });
+  window.addEventListener("unhandledrejection", (e: PromiseRejectionEvent) => {
+    const r = e.reason as { message?: string; stack?: string } | undefined;
+    push(`unhandledrejection: ${String(r?.message ?? r)}`, r?.stack);
+  });
+}
+
+/** The recent uncaught-error ring (newest last), for the diagnostic dump. */
+function recentGlobalErrors(): CapturedError[] {
+  return GLOBAL_ERRORS.slice();
 }
