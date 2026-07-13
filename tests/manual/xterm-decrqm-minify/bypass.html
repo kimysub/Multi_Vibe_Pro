@@ -1,0 +1,24 @@
+<!doctype html><html><head><link rel="stylesheet" href="/node_modules/@xterm/xterm/css/xterm.css"></head>
+<body><div id="t" style="width:600px;height:300px"></div>
+<script src="/node_modules/@xterm/xterm/lib/xterm.js"></script>
+<script>
+// Proves our DECRQM handler (return true) takes precedence over xterm's built-in
+// requestMode. In production that built-in is minify-broken and THROWS; here
+// (unminified UMD) it works, so we distinguish by the reply value: xterm reports
+// the real mode state, our bypass always reports 0 (not recognized).
+window.__bypass = async (install) => {
+  const el=document.getElementById("t"); el.replaceChildren();
+  const term=new Terminal({allowProposedApi:true,rows:10,cols:40});
+  term.open(el);
+  const out=[]; term.onData(d=>out.push(d));
+  if (install) {
+    const reply=(params,ansi)=>{ const raw=params[0]; const mode=typeof raw==="number"?raw:(Array.isArray(raw)?raw[0]:0);
+      term.input("\x1b["+(ansi?"":"?")+mode+";0$y", false); return true; };
+    term.parser.registerCsiHandler({intermediates:"$",final:"p"}, p=>reply(p,true));
+    term.parser.registerCsiHandler({prefix:"?",intermediates:"$",final:"p"}, p=>reply(p,false));
+  }
+  await new Promise(r=>term.write("\x1b[?25$p", r)); // DECRQM: is cursor visible?
+  await new Promise(r=>setTimeout(r,50));
+  return out.join("");
+};
+</script></body></html>

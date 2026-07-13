@@ -83,6 +83,19 @@
     먹통 vim에서 키 몇 개 입력 → 왼쪽(in)이 오르면 입력 생존=출력/렌더 문제, 안 오르면 입력이 앱에서
     죽는 것. `⚠N`은 write invoke 실패 횟수. 이 한 가지 관찰이 남은 계층을 확정함.
 
+- [x] **vim freeze 진짜 근본 수정: xterm DECRQM 미니피케이션 크래시 (2026-07-14)** — 필드 덤프
+  `recentErrors`가 지목: `ReferenceError: t is not defined at om.requestMode`. 원인 = xterm 소스가
+  아니라 **프로덕션 미니피케이션 버그**: `requestMode`의 `const enum` 자가초기화 `V||(V={})`가
+  `void 0||(t={})`로 컴파일되며 `var t` 선언이 누락 → strict ESM에서 첫 DECRQM(`CSI ? Ps $ p`,
+  nvim 시작 시 전송)마다 throw → WriteBuffer 웨지. 미니파이 안 된 UMD lib은 정상, dist 전체에서 이
+  깨진 패턴은 정확히 1곳(이 함수)뿐. 수정: DECRQM 전용 핸들러 등록(true 반환)으로 깨진 기본 핸들러
+  우회 + `;0$y`(not recognized) 응답. 웨지 자체 소멸 → 딜레이·번쩍임 소멸. 부활/즉시복구/진단은
+  안전망으로 유지. 증거: `tests/manual/xterm-decrqm-minify` (built-in `;1$y` vs bypass `;0$y`,
+  BYPASS WORKS: True). build clean, 유닛 91/91, Playwright 14/14.
+  - [ ] **on-device gate** — 새 빌드에서 ssh+vim이 딜레이·번쩍임 없이 즉시 정상 동작하는지 최종 확인.
+  - [ ] **(선택) 빌드-레벨 후속** — 미니파이어의 enum 자가초기화 오컴파일은 이 1곳뿐이라 우회로 충분하나,
+    향후 유사 재발 대비로 vite minify(esbuild) enum 처리 옵션 점검 여지.
+
 - [x] **vim 복구 지연 단축: error-driven 즉시 복구 (2026-07-13)** — 사용자 관찰("딜레이 후 번쩍")은
   부활 안전망이 2~4초 늦게 발동하던 것. uncaught error(파서 throw)마다 80ms 뒤 wedge 재확인 → 즉시
   복구로 ~4s→~80ms. 건강한 flood엔 오탐 없음(onWriteParsed ~12ms < 50ms 임계), 2s 폴링은 백스톱 유지.

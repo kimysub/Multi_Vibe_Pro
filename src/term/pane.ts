@@ -19,6 +19,7 @@ import { invoke, Channel } from "@tauri-apps/api/core";
 import { isTauriAvailable, clipboardWriteText, clipboardReadText } from "../ipc";
 import { insertTextForTodo } from "../ui/todoDrag";
 import { handleRightClick } from "./contextMenu";
+import { DECRQM_ANSI, DECRQM_DEC, decrqmMode, decrqmReply } from "./decrqm";
 
 /** Mirrors the Rust `SessionEvent` (serde tag = "kind", content = "data"). */
 type SessionEvent =
@@ -324,6 +325,17 @@ export class Pane {
     }
 
     this.fit.fit();
+
+    // Work around the production-only xterm DECRQM crash (see decrqm.ts): answer
+    // mode queries ourselves and RETURN TRUE so xterm's minify-broken built-in
+    // requestMode never runs — removing the parser throw that wedged the queue on
+    // every SSH vim launch. Re-registered per buildTerminal (fresh parser).
+    const replyDecrqm = (params: (number | number[])[], ansi: boolean): boolean => {
+      this.writeBytes(new TextEncoder().encode(decrqmReply(decrqmMode(params), ansi)));
+      return true;
+    };
+    term.parser.registerCsiHandler(DECRQM_ANSI, (p) => replyDecrqm(p, true));
+    term.parser.registerCsiHandler(DECRQM_DEC, (p) => replyDecrqm(p, false));
 
     // Input: UTF-8 keystrokes.
     term.onData((data) => {

@@ -2,6 +2,34 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-14 — vim freeze TRUE ROOT FIX: xterm DECRQM handler crashed by a minify bug
+- **The field dump named it.** `diagnosticDump().recentErrors` from a frozen pane:
+  `Uncaught ReferenceError: t is not defined at om.requestMode … at hm._innerWrite` — xterm's DECRQM
+  (Request Mode) handler throws, wedging the WriteBuffer. That's the parser-wedge behind every
+  round of the ssh+vim freeze/delay/flash.
+- **Root cause = a PRODUCTION-ONLY minify bug (not xterm source, not our code).** xterm's
+  `InputHandler.requestMode` (src) is correct, but the app's minify pass compiles its `const enum`
+  self-init `V || (V = {})` to `void 0 || (t = {})` with the `var t` DECLARATION dropped — so in
+  strict-mode ESM the bare `t = {}` throws `ReferenceError: t is not defined` on the first DECRQM
+  (`CSI ? Ps $ p`, which nvim/vim emit at startup). Proven: the UNMINIFIED UMD lib does NOT throw on
+  DECRQM; the broken `void 0||(X={})` pattern occurs EXACTLY ONCE in the whole dist (this function),
+  so DECRQM is the sole affected sequence. This is also why dev (`npm run dev`, unminified) and every
+  browser Playwright run never reproduced it — only the built app minifies xterm.
+- **Fix** (`src/term/decrqm.ts` pure + `pane.ts` buildTerminal): register our own DECRQM handlers
+  (ANSI `$p` and DEC-private `?…$p`, matching xterm's own two registrations) that RETURN TRUE, so
+  xterm's minify-broken built-in `requestMode` never runs, and reply DECRPM `CSI [?]mode;0$y`
+  ("not recognized" — spec-valid, always safe; the app can't read xterm's internal mode state to
+  report exact values, and nvim degrades gracefully). registerCsiHandler is xterm's public extension
+  API; the handler is re-registered per `buildTerminal` so it survives a resurrection.
+- **Proof** (`tests/manual/xterm-decrqm-minify/`): xterm's built-in replies `\x1b[?25;1$y` to `?25$p`;
+  with our handler installed the reply is `\x1b[?25;0$y` and the built-in is NOT called
+  (`BYPASS WORKS: True`) — confirming registerCsiHandler precedence (latest-registered runs first,
+  true stops the chain). With the throw gone, the parser no longer wedges → no resurrection → no
+  delay, no flash. The resurrection + error-fast-recovery + diagnostics stay as the safety net for
+  any other cause.
+- **Evidence**: build clean; unit 91/91 (3 new decrqm cases); Playwright app suite 14/14; dist scan
+  = 1 broken enum-init (now bypassed).
+
 ## 2026-07-13 — vim recovery latency: error-driven fast resurrection (~4s → ~80ms)
 - **User report**: after the parser-wedge fix, launching vim over SSH shows "a slight delay, then the
   screen flashes, then input works." **Diagnosis**: that IS the terminal-resurrection safety net firing
