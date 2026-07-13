@@ -68,6 +68,18 @@ export const FONT_DEFAULT = 13;
 export const FONT_STACK_DEFAULT =
   "'D2Coding', 'Menlo', 'Consolas', 'DejaVu Sans Mono', monospace";
 
+/** Render-watchdog cadence and thresholds (see the constructor block). */
+const RENDER_WATCHDOG_PERIOD_MS = 2000;
+/** Writes this far ahead of the last render = the renderer is wedged. Normal
+ *  render latency is a frame (~16ms); 3s of parsed-but-unpainted data is
+ *  unambiguous. */
+const RENDER_STALL_MS = 3000;
+/** Only act while output is (recently) flowing — a stale gap on an idle pane
+ *  is history, not a live stall. */
+const RECENT_WRITE_MS = 6000;
+/** Diagnostic ring capacity: the tail of raw received bytes kept per pane. */
+const OUT_RING_CAP = 16 * 1024;
+
 function base64ToBytes(b64: string): Uint8Array {
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);
@@ -122,6 +134,18 @@ export class Pane {
   private bytesInCount = 0;
   private bytesOutCount = 0;
   private writeErrorCount = 0;
+  /** Render-watchdog state: timestamps of the last parsed write and the last
+   *  actual render. Field evidence (counters growing while the screen froze)
+   *  proved bytes reach term.write() and never paint — the failure lives in
+   *  the render pipeline, so the watchdog watches exactly that gap. */
+  private lastWriteAt = 0;
+  private lastRenderAt = 0;
+  private renderWatchdog: number | null = null;
+  /** Ring of the most recent RAW output bytes (diagnostic dump): when a pane
+   *  wedges in the field, the tail of this ring IS the byte stream that did
+   *  it — copyable via the status-bar ⇅ segment for offline forensics. */
+  private readonly outChunks: Uint8Array[] = [];
+  private outChunksBytes = 0;
 
   constructor(
     sessionId: string,
@@ -226,6 +250,35 @@ export class Pane {
     // render scaled/blurry until it is rebuilt. Refit: fit + clearTextureAtlas
     // + full refresh (repaintAfterFit).
     this.disposeDprWatch = watchDpr(() => this.refit());
+
+    // RENDER WATCHDOG. The GPU pipeline can die WITHOUT dispatching
+    // webglcontextlost (observed webview behavior): bytes keep parsing but no
+    // frame ever paints — the pane looks frozen while both I/O counters grow.
+    // Two probes, both funneling into the proven DOM-renderer fallback:
+    //   1) poll the canvas context directly (a reset that skipped the event);
+    //   2) writes flowing but onRender silent for RENDER_STALL — only while
+    //      the pane is actually visible (hidden panes legitimately skip
+    //      renders) and the tab is foreground (rAF throttling).
+    this.term.onRender(() => {
+      this.lastRenderAt = Date.now();
+    });
+    this.renderWatchdog = window.setInterval(() => {
+      if (this.closed || this.webgl === null || this.webglLost) return;
+      if (document.hidden || this.container.offsetParent === null) return;
+      const canvas = this.container.querySelector<HTMLCanvasElement>(".xterm-screen canvas");
+      const gl = canvas ? (canvas.getContext("webgl2") ?? canvas.getContext("webgl")) : null;
+      if (gl && gl.isContextLost()) {
+        this.recoverFromWebglLoss("render watchdog: isContextLost with no event");
+        return;
+      }
+      const now = Date.now();
+      if (
+        this.lastWriteAt - this.lastRenderAt > RENDER_STALL_MS &&
+        now - this.lastWriteAt < RECENT_WRITE_MS
+      ) {
+        this.recoverFromWebglLoss("render watchdog: writes without renders");
+      }
+    }, RENDER_WATCHDOG_PERIOD_MS);
   }
 
   /** After a fit, the WebGL texture atlas can desync (xterm renders black cells
@@ -338,6 +391,58 @@ export class Pane {
     };
   }
 
+  /** Viewport cursor position — the status bar shows it as a BUFFER-liveness
+   *  signal: if it moves while the screen looks frozen, the parser is fine and
+   *  the failure is pure rendering. */
+  get cursorPos(): { row: number; col: number } {
+    const b = this.term.buffer.active;
+    return { row: b.cursorY, col: b.cursorX };
+  }
+
+  /** Keep the tail of raw received output for the diagnostic dump. */
+  private rememberOutput(bytes: Uint8Array): void {
+    this.outChunks.push(bytes);
+    this.outChunksBytes += bytes.length;
+    while (this.outChunksBytes > OUT_RING_CAP && this.outChunks.length > 1) {
+      this.outChunksBytes -= this.outChunks.shift()!.length;
+    }
+  }
+
+  /** One-shot forensic snapshot: counters, cursor/buffer state, renderer
+   *  state, and the base64 tail of the RAW bytes the backend delivered — the
+   *  exact stream that produced whatever the pane currently shows. */
+  diagnosticDump(): string {
+    const merged = new Uint8Array(this.outChunksBytes);
+    let off = 0;
+    for (const c of this.outChunks) {
+      merged.set(c, off);
+      off += c.length;
+    }
+    let bin = "";
+    for (const byte of merged) bin += String.fromCharCode(byte);
+    const b = this.term.buffer.active;
+    return JSON.stringify({
+      kind: this.spawnConfig.kind ?? "local",
+      cols: this.term.cols,
+      rows: this.term.rows,
+      io: this.ioStats,
+      cursor: { x: b.cursorX, y: b.cursorY, baseY: b.baseY },
+      buffer: this.term.buffer.active === this.term.buffer.alternate ? "alternate" : "normal",
+      webgl: this.webgl !== null,
+      webglLost: this.webglLost,
+      msSinceLastWrite: this.lastWriteAt ? Date.now() - this.lastWriteAt : null,
+      msSinceLastRender: this.lastRenderAt ? Date.now() - this.lastRenderAt : null,
+      fontFamily: this.term.options.fontFamily,
+      tailBase64: btoa(bin),
+    });
+  }
+
+  /** Force a full repaint: re-fit, rebuild the glyph atlas, refresh every row.
+   *  A field probe (and workaround) for silent renderer wedges. */
+  forceRepaint(): void {
+    this.refit();
+  }
+
   /** Public input sink for the router's dispatch (e.g. a ToDo paste). */
   send(bytes: Uint8Array): void {
     this.writeBytes(bytes);
@@ -395,6 +500,8 @@ export class Pane {
     if (msg.kind === "output") {
       const bytes = base64ToBytes(msg.data);
       this.bytesOutCount += bytes.length;
+      this.lastWriteAt = Date.now();
+      this.rememberOutput(bytes);
       this.term.write(bytes);
     } else if (msg.kind === "closed") {
       this.closed = true;
@@ -536,6 +643,10 @@ export class Pane {
     this.observer.disconnect();
     this.disposeDprWatch?.();
     this.disposeDprWatch = null;
+    if (this.renderWatchdog !== null) {
+      window.clearInterval(this.renderWatchdog);
+      this.renderWatchdog = null;
+    }
     if (this.backendId !== null) {
       void invoke("close", { id: this.backendId });
       this.backendId = null;

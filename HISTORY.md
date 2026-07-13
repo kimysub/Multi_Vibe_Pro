@@ -2,6 +2,32 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-13 — vim freeze cornered: render watchdog + cursor readout + one-click byte forensics
+- **Field result (decisive)**: with the I/O counters live, the user reports BOTH numbers grow while
+  the frozen ssh+vim pane stays stuck — and the pointer-rewritten ToDo drag now works. So bytes
+  reach `term.write()` and never PAINT: Rust/russh/IPC/input are all exonerated by observation; the
+  failure is inside xterm.js — either a parser wedge (string-mode swallow) or, far more likely given
+  this codebase already patched two silent WebGL failures (atlas desync, context loss), a **silent
+  WebGL renderer death that never dispatches `webglcontextlost`** (xterm 6.0.0 + addon-webgl 0.19).
+- **Render watchdog** (`pane.ts`): every 2s, on a visible pane in a foreground tab, (a) poll the
+  canvas context directly — `isContextLost()` catches resets that skipped the event; (b) if parsed
+  writes run ≥3s ahead of the last `onRender` while output is flowing (<6s old), treat the renderer
+  as wedged. Both funnel into the existing proven `recoverFromWebglLoss` DOM-renderer fallback.
+  Guards: `document.hidden` (rAF throttling) and `offsetParent === null` (hidden panes legitimately
+  skip renders) prevent false positives.
+- **Cursor readout**: the status segment now shows `⌖ row:col` — a buffer-liveness signal. If it
+  MOVES while the screen looks frozen, parsing is fine and the failure is pure rendering (watchdog
+  territory); if it freezes too, the parser is wedged (different fix).
+- **One-click forensics**: clicking ⇅ force-repaints the focused pane (fit + atlas rebuild + full
+  refresh — unfreezes a wedged renderer if that's the failure, a live probe AND a workaround) and
+  copies a diagnostic JSON to the clipboard: counters, cursor/buffer state, renderer state, and the
+  **base64 tail of the last 16KB of raw received bytes** — the exact stream that produced the frozen
+  screen, ready to be pasted for offline sequence analysis.
+- Also: `router.focused` getter + boot seeding (mount focuses the restored pane before main.ts
+  subscribes — the segment now shows from the first tick, not the first click).
+- **Evidence**: build clean; 83/83 unit tests; Playwright 13/13 (segment shows `⇅ 0/0 ⌖ 0:0` at
+  boot, click takes the copy path gracefully sans clipboard permission; all prior checks green).
+
 ## 2026-07-13 — ToDo drag → pointer-based (webview DnD dropped) · status-bar I/O counters
 - **Report on 0.1.0-22**: ssh+vim still frozen (`:q⏎` shows no effect — though with a dead OUTPUT
   path vim exiting is also invisible, so this stays ambiguous), and ToDo→pane drag STILL dead in

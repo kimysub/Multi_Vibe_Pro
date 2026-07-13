@@ -602,6 +602,11 @@ body {
   padding-bottom: 4px;
 }
 
+/* The ⇅ status segment doubles as the repaint/diagnostics button. */
+.status-io {
+  cursor: pointer;
+}
+
 /* Pointer-dragged ToDo: the cursor-following ghost chip + global drag state. */
 .todo-drag-ghost {
   position: fixed;

@@ -28,11 +28,17 @@ export class StatusBar {
     this.panesSeg.className = "status-segment";
 
     this.ioSeg = document.createElement("span");
-    this.ioSeg.className = "status-segment";
+    this.ioSeg.className = "status-segment status-io";
     this.ioSeg.title =
-      "Focused pane I/O — typed→backend / backend→screen bytes (⚠ = failed writes)";
+      "Focused pane I/O — typed→backend / backend→screen bytes, ⌖ cursor " +
+      "(⚠ = failed writes). Click: force repaint + copy diagnostics.";
 
     this.root.append(this.projectSeg, this.kindSeg, this.panesSeg, this.ioSeg);
+  }
+
+  /** Wire the ⇅ segment's click (force repaint + diagnostic copy). */
+  onIoClick(handler: () => void): void {
+    this.ioSeg.addEventListener("click", handler);
   }
 
   update(state: StatusBarState): void {

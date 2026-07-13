@@ -7,6 +7,7 @@ import type { SpawnConfig, SshSpawnParams } from "./term/pane";
 import { mountToolbar } from "./ui/toolbar";
 import { Sidebar } from "./ui/sidebar";
 import { CatalogStore, reconcileArrangementIntoProject } from "./ui/catalogStore";
+import { clipboardWriteText } from "./ipc";
 import { FilePanel, type FileContext } from "./filepanel/filePanel";
 import { StatusBar } from "./ui/statusBar";
 
@@ -274,6 +275,9 @@ async function boot(): Promise<void> {
   // the running app: in a frozen full-screen program, type a few keys — if the
   // left number grows the input path is alive and the problem is output-side;
   // if it doesn't, input is dying app-side. ⚠N counts failed write invokes.
+  // mount() focused the restored pane BEFORE this subscription existed — seed
+  // from the router so the segment shows from the first tick, not first click.
+  focusedPaneId = router.focusedSessionId;
   const fmtBytes = (n: number): string =>
     n < 1024 ? String(n) : n < 1048576 ? `${(n / 1024).toFixed(1)}k` : `${(n / 1048576).toFixed(1)}M`;
   setInterval(() => {
@@ -284,6 +288,24 @@ async function boot(): Promise<void> {
     }
     const { input, output, writeErrors } = pane.ioStats;
     const warn = writeErrors > 0 ? ` ⚠${writeErrors}` : "";
-    statusBar.update({ io: `⇅ ${fmtBytes(input)}/${fmtBytes(output)}${warn}` });
+    // ⌖ row:col is the BUFFER-liveness signal: moving while the screen looks
+    // frozen = parsing is fine, the failure is pure rendering.
+    const { row, col } = pane.cursorPos;
+    statusBar.update({
+      io: `⇅ ${fmtBytes(input)}/${fmtBytes(output)}${warn} ⌖ ${row}:${col}`,
+    });
   }, 1000);
+
+  // Clicking ⇅ = field probe + forensics: force a full repaint (unfreezes a
+  // wedged renderer if that's the failure) and copy a diagnostic snapshot —
+  // including the raw byte tail that produced the current screen — to the
+  // clipboard for offline analysis.
+  statusBar.onIoClick(() => {
+    const pane = workstation.paneFor(focusedPaneId);
+    if (!pane) return;
+    pane.forceRepaint();
+    void clipboardWriteText(pane.diagnosticDump()).then((ok) => {
+      statusBar.update({ io: ok ? "diag copied ✓" : "diag copy failed" });
+    });
+  });
 }
