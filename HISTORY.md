@@ -2,6 +2,26 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-13 — vim recovery latency: error-driven fast resurrection (~4s → ~80ms)
+- **User report**: after the parser-wedge fix, launching vim over SSH shows "a slight delay, then the
+  screen flashes, then input works." **Diagnosis**: that IS the terminal-resurrection safety net firing
+  — the xterm 6.0 parser STILL wedges on a specific sequence in the remote's vim-startup output; the
+  watchdog was just noticing it 2–4s late (up to PARSER_STALL 2s + the 2s poll), and the rebuild's
+  SIGWINCH redraw is the "flash." So it's the recovery working, NOT the intended end state.
+- **This change (mitigation, not root fix)**: recovery now keys off the uncaught error the wedging throw
+  already produces. Panes register a `checkWedgeAfterError`; the global error/unhandledrejection capture
+  runs those checks `ERROR_WEDGE_CONFIRM_MS` (80ms) after any uncaught error, and a pane whose parser is
+  still behind its last write (`>ERROR_WEDGE_STALL_MS` 50ms, output recent) resurrects immediately —
+  collapsing the visible delay from ~4s to ~80ms. The 2s poll stays as a backstop for wedges that don't
+  surface an error. False-positive-safe: a healthy flood fires `onWriteParsed` every ~12ms so it never
+  crosses the 50ms stall, and the check is gated on closed/resurrecting/gaveUp.
+- **Root fix still pending (needs one field datum)**: to make the flash disappear ENTIRELY the parser
+  must not throw in the first place. The exact throwing sequence is now captured in the diagnostic dump's
+  `recentErrors` (message + stack) on the running build — clicking the ⇅ status segment during/after a
+  frozen vim copies it. With that sequence, a targeted handler/neutralization removes the wedge (and thus
+  the delay+flash) at the source; resurrection remains the floor.
+- **Evidence**: build clean; unit 88/88; Playwright 14/14 (no false resurrection in normal operation).
+
 ## 2026-07-13 — Feature: right-click copy/paste in a terminal pane (PuTTY-style)
 - **Request**: right-click a session → auto copy-or-paste — a selection copies immediately, no
   selection pastes at the cursor.

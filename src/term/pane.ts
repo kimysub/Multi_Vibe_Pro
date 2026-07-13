@@ -98,6 +98,18 @@ const OUT_RING_CAP = 16 * 1024;
  *  poison sequence — e.g. a full-screen redraw — would otherwise loop). */
 const RESURRECT_MAX = 3;
 const RESURRECT_WINDOW_MS = 30_000;
+/** A wedged parser throws an uncaught error; instead of waiting for the ~2s
+ *  poll to notice, re-check panes this soon AFTER any uncaught error, collapsing
+ *  recovery latency from ~4s (the user-visible "delay then flash") to ~this. */
+const ERROR_WEDGE_CONFIRM_MS = 80;
+/** In that post-error check, a parser this far behind the last write (no
+ *  onWriteParsed since the throwing write) is wedged. Small — the error just
+ *  fired — yet safe: a healthy parser fires onWriteParsed at the end of EVERY
+ *  _innerWrite slice (~12ms), so it never crosses this. ASSUMES no async
+ *  (promise-returning) parser handlers are registered — the app loads only Fit
+ *  + WebGL and no custom handlers; revisit this threshold if a sixel/image-style
+ *  async addon is ever added (it would pause onWriteParsed for the promise). */
+const ERROR_WEDGE_STALL_MS = 50;
 
 function base64ToBytes(b64: string): Uint8Array {
   const binary = atob(b64);
@@ -178,6 +190,20 @@ export class Pane {
   /** Set once the resurrection cap is hit, so we stop looping on a server that
    *  keeps re-sending a poison sequence. */
   private parserRecoveryGaveUp = false;
+  /** Post-uncaught-error wedge check, registered in the global error ring so a
+   *  parser throw triggers near-instant recovery instead of the ~2s poll. Arrow
+   *  field = stable identity for add/delete. */
+  private readonly checkWedgeAfterError = (): void => {
+    if (this.closed || this.resurrecting || this.parserRecoveryGaveUp) return;
+    const now = Date.now();
+    if (
+      this.lastWriteAt > this.lastParsedAt &&
+      now - this.lastParsedAt > ERROR_WEDGE_STALL_MS &&
+      now - this.lastWriteAt < RECENT_WRITE_MS
+    ) {
+      this.resurrectTerminal("uncaught error + parser stalled (fast recovery)");
+    }
+  };
 
   constructor(
     sessionId: string,
@@ -191,6 +217,7 @@ export class Pane {
     this.onRequestFocus = callbacks.onRequestFocus;
 
     installGlobalErrorCapture(); // captures the parser throw for the diagnostic dump
+    errorWedgeChecks.add(this.checkWedgeAfterError); // fast recovery on the throw
 
     this.lastParsedAt = Date.now();
     this.buildTerminal();
@@ -315,7 +342,7 @@ export class Pane {
 
     term.onResize(({ cols, rows }) => {
       if (this.backendId !== null) {
-        void invoke("resize", { id: this.backendId, cols, rows });
+        void invoke("resize", { id: this.backendId, cols, rows }).catch(() => {});
       }
     });
 
@@ -448,8 +475,8 @@ export class Pane {
         const id = this.backendId;
         const cols = this.term.cols;
         const rows = this.term.rows;
-        void invoke("resize", { id, cols, rows: rows - 1 });
-        void invoke("resize", { id, cols, rows });
+        void invoke("resize", { id, cols, rows: rows - 1 }).catch(() => {});
+        void invoke("resize", { id, cols, rows }).catch(() => {});
       }
     } finally {
       this.resurrecting = false;
@@ -542,7 +569,7 @@ export class Pane {
     if (this.container.clientWidth > 0 && this.container.clientHeight > 0) {
       this.fit.fit();
     }
-    void invoke("resize", { id, cols: this.term.cols, rows: this.term.rows });
+    void invoke("resize", { id, cols: this.term.cols, rows: this.term.rows }).catch(() => {});
   }
 
   private writeBytes(bytes: Uint8Array): void {
@@ -834,8 +861,9 @@ export class Pane {
       window.clearInterval(this.watchdog);
       this.watchdog = null;
     }
+    errorWedgeChecks.delete(this.checkWedgeAfterError);
     if (this.backendId !== null) {
-      void invoke("close", { id: this.backendId });
+      void invoke("close", { id: this.backendId }).catch(() => {});
       this.backendId = null;
     }
     this.clearReconnectBanner();
@@ -894,6 +922,23 @@ const GLOBAL_ERR_CAP = 8;
 const STACK_CAP = 2000;
 let errorCaptureInstalled = false;
 
+/** Panes register a post-error wedge check here. An uncaught parser throw is the
+ *  fastest possible signal that the WriteBuffer just wedged, so recovery keys off
+ *  it (confirmed after ERROR_WEDGE_CONFIRM_MS) rather than the ~2s poll. */
+const errorWedgeChecks = new Set<() => void>();
+
+function scheduleWedgeChecks(): void {
+  setTimeout(() => {
+    for (const cb of errorWedgeChecks) {
+      try {
+        cb();
+      } catch {
+        /* a wedge check must never break the error path */
+      }
+    }
+  }, ERROR_WEDGE_CONFIRM_MS);
+}
+
 function installGlobalErrorCapture(): void {
   if (errorCaptureInstalled || typeof window === "undefined") return;
   errorCaptureInstalled = true;
@@ -903,10 +948,12 @@ function installGlobalErrorCapture(): void {
   };
   window.addEventListener("error", (e: ErrorEvent) => {
     push(String(e.message || e.error || "error"), e.error?.stack);
+    scheduleWedgeChecks();
   });
   window.addEventListener("unhandledrejection", (e: PromiseRejectionEvent) => {
     const r = e.reason as { message?: string; stack?: string } | undefined;
     push(`unhandledrejection: ${String(r?.message ?? r)}`, r?.stack);
+    scheduleWedgeChecks();
   });
 }
 

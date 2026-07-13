@@ -83,6 +83,14 @@
     먹통 vim에서 키 몇 개 입력 → 왼쪽(in)이 오르면 입력 생존=출력/렌더 문제, 안 오르면 입력이 앱에서
     죽는 것. `⚠N`은 write invoke 실패 횟수. 이 한 가지 관찰이 남은 계층을 확정함.
 
+- [x] **vim 복구 지연 단축: error-driven 즉시 복구 (2026-07-13)** — 사용자 관찰("딜레이 후 번쩍")은
+  부활 안전망이 2~4초 늦게 발동하던 것. uncaught error(파서 throw)마다 80ms 뒤 wedge 재확인 → 즉시
+  복구로 ~4s→~80ms. 건강한 flood엔 오탐 없음(onWriteParsed ~12ms < 50ms 임계), 2s 폴링은 백스톱 유지.
+  build/88 tests/Playwright 14 green.
+  - [ ] **[근본수정 대기] 무-번쩍임** — 파서가 애초에 throw 안 하게. 현재 빌드 ⇅ 덤프의 `recentErrors`
+    (정확한 throw 시퀀스+스택)를 사용자가 제공하면, 그 시퀀스 전용 핸들러/무력화로 웨지 자체 제거 →
+    딜레이·번쩍임 완전 소멸. 부활은 안전망으로 유지.
+
 - [x] **세션 우클릭 copy/paste (PuTTY식, 2026-07-13)** — 터미널 pane 우클릭 시 선택 영역 있으면 즉시
   복사+선택 해제, 없으면 커서에 붙여넣기(`term.paste`, bracketed-paste 자동). 순수 결정 로직
   `src/term/contextMenu.ts`(주입식 TerminalSurface+ClipboardIO, 유닛 5건) + `ipc.clipboardReadText`
