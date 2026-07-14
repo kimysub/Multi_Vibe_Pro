@@ -87,6 +87,20 @@ boundary).
   the family via the toolbar font picker: the choice is PREPENDED to the default
   stack (fallbacks intact), applied live to every pane, and persisted app-wide as
   `catalog.terminal_font` (2026-07-13).
+- **tmux persistence is activated at ONE choke point** — the Rust engine
+  (`tmux::launcher` W5, `tmux::provisioner` W6, `remote::reaper`, reconnect-by-id
+  W4) is turned on from the frontend in `workstation.ts adoptPane()`:
+  `withSshPersistence(spawn, sessionId)` (pure, `src/term/persistence.ts`) stamps
+  `persistent:true` + `tmux_id = sessionId` onto every SSH spawn. The tmux session
+  name is the pane's frontend session id, which is persisted in `pane_layout`, so
+  it is STABLE across an app restart → `tmux new-session -A -s <id>` re-attaches
+  the still-running remote session rather than creating a new one. Local shells
+  are never wrapped. Lifecycle is detach-on-quit, kill-on-close (§4.10):
+  `Pane.dispose({reap:true})` (explicit pane/project close) fires `reap_session`;
+  quit / project switch / transport drop just closes the channel (tmux detaches,
+  session survives). Provisioning tmux onto tmux-less remotes at connect is a
+  documented P1 follow-up (the launcher already falls back to a plain shell when
+  tmux is absent, so persistence is best-effort, never a hard failure).
 - **Tauri `Channel`, not events** — events are JSON-only and not built for
   throughput; one `Channel` per pane carries coalesced byte batches.
 - **Output coalescing + (W0) flow control** — WebView2 binary IPC is the slow

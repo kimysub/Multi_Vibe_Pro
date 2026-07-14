@@ -2,6 +2,35 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-14 — Activate transparent tmux persistence (the unwired last mile)
+- **Symptom (user):** unlike the original (Swift) app, sessions weren't saved to tmux and revived on
+  the next launch. Root cause found in code: the whole persistence ENGINE is built + tested in Rust
+  (launcher W5, provisioner W6, `reap_session`, reconnect-by-id W4), but the **frontend never turned
+  it on** — `sidebar.ts spawnFor()` sent `ssh: { host, port, username, auth }` with no
+  `persistent`/`tmux_id`, so the backend defaulted `persistent:false` (`commands.rs`) → a plain shell
+  every time, no `tmux new-session -A` wrapper, nothing to re-attach. (`ssh/tests.rs` even pinned the
+  "production shape sends no persistent/tmux_id" contract.) The reaper was likewise unwired — close
+  only detached; docstrings *claimed* a reap that never fired.
+- **Fix (frontend only, SSH-scoped):**
+  - `src/term/persistence.ts` (new, pure): `withSshPersistence(spawn, sessionId)` → sets
+    `persistent:true` + `tmux_id = sessionId` for SSH configs (the frontend session id is persisted in
+    `pane_layout`, so it's STABLE across a restart → `tmux new-session -A -s <id>` re-attaches instead
+    of re-creating); `reapParamsFor(spawn)` → the `reap_session` payload for a persisted SSH pane.
+  - `workstation.ts adoptPane()` enriches via `withSshPersistence` at the SINGLE spawn choke point, so
+    restore/split/switch panes AND reconnect (reuses the stored config) all carry persistence.
+  - Lifecycle (detach-on-quit, kill-on-close — Arch §4.10): `Pane.dispose({reap})` fires
+    `reap_session` best-effort only on explicit close; `removePane` (pane X/close) + `deleteProject`
+    pass `{reap:true}`; `workstation.dispose()` (quit/full teardown) stays plain detach. Corrected the
+    stale "reaps via invoke(close)" docstrings.
+- **Evidence:** `npm run build` clean; `npm run test:unit` 99/99 (+7 new `tests/persistence.test.ts`);
+  `reap_session` registration (`lib.rs:45`) + `ReapParams` field/serde contract verified against the
+  frontend payload. Local shells untouched (no tmux). **On-device gate:** verify on a real SSH remote
+  that a session survives an app restart and re-attaches, and that an explicit close kills it.
+- **Deferred (P1):** wiring `TmuxProvisioner` into the connect path so tmux-LESS remotes auto-install
+  the bundled static tmux (binaries already ship via `tauri.conf.json`). Not needed for remotes that
+  have tmux — the launcher already falls back to a plain shell when tmux is absent, so this is purely
+  additive. See TODO.md.
+
 ## 2026-07-14 — vim freeze TRUE ROOT FIX: xterm DECRQM handler crashed by a minify bug
 - **The field dump named it.** `diagnosticDump().recentErrors` from a frozen pane:
   `Uncaught ReferenceError: t is not defined at om.requestMode … at hm._innerWrite` — xterm's DECRQM

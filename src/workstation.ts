@@ -31,6 +31,7 @@ import {
   arrangementForProject,
 } from "./layout/paneLayout";
 import { Pane, SpawnConfig, FONT_MIN, FONT_MAX, FONT_DEFAULT } from "./term/pane";
+import { withSshPersistence } from "./term/persistence";
 import { PaneRouter } from "./router";
 import { installShortcuts, ChordAction } from "./shortcuts";
 import { loadCatalog, Catalog, Project } from "./ipc";
@@ -152,7 +153,13 @@ export class Workstation {
     this.root.appendChild(el);
     this.leafEls.set(sessionId, el);
 
-    const pane = new Pane(sessionId, el, spawn, {
+    // Activate transparent tmux persistence for SSH panes at the single spawn
+    // choke point: name the tmux session after this pane's STABLE session id so
+    // it re-attaches (not re-creates) on reconnect AND across an app restart
+    // (the id is persisted in `pane_layout`). Local shells pass through
+    // untouched. The Pane stores this enriched config, so `reconnect()` re-uses
+    // the same persistent+tmux_id and `tmux new-session -A` re-attaches.
+    const pane = new Pane(sessionId, el, withSshPersistence(spawn, sessionId), {
       onRequestFocus: (id) => this.router.focus(id),
     });
     pane.setFontSize(this.fontSize);
@@ -427,9 +434,12 @@ export class Workstation {
     if (next === null) return; // refuse to empty the tree
     this.layout = next;
 
-    // Tear down the live pane + its stable container.
+    // Tear down the live pane + its stable container. This is the EXPLICIT
+    // close path (X / "Close pane"), so reap the server-side tmux session
+    // (kill-on-close); an app quit / project switch instead detaches (below /
+    // natural transport drop), leaving the session alive to re-attach.
     const pane = this.panes.get(sessionId);
-    pane?.dispose();
+    pane?.dispose({ reap: true });
     this.panes.delete(sessionId);
     this.router.unregister(sessionId);
     this.leafEls.get(sessionId)?.remove();
@@ -687,9 +697,10 @@ export class Workstation {
   }
 
   /**
-   * Tear down an ENTIRE project's arrangement: dispose every pane it owns (each
-   * pane.dispose() reaps its backend via invoke("close")), remove the leaf divs,
-   * unregister from the router, and drop the arrangement. When deleting the ACTIVE
+   * Tear down an ENTIRE project's arrangement: dispose every pane it owns with
+   * `{ reap: true }` (an explicit delete → close the channel AND destroy each
+   * server-side tmux session), remove the leaf divs, unregister from the router,
+   * and drop the arrangement. When deleting the ACTIVE
    * project, `fallback` MUST be provided so a surviving project is mounted FIRST
    * (keeping `this.layout` non-null); `fallback` is null for a NON-active deletion
    * or the last-project case. A never-opened project (no arrangement) is a no-op.
@@ -714,7 +725,8 @@ export class Workstation {
     if (arr) {
       for (const id of arr.leafIds) {
         const pane = this.panes.get(id);
-        pane?.dispose();
+        // Deleting a project is an EXPLICIT teardown → reap each tmux session.
+        pane?.dispose({ reap: true });
         this.panes.delete(id);
         this.router.unregister(id);
         this.leafEls.get(id)?.remove();

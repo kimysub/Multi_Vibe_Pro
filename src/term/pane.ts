@@ -20,6 +20,7 @@ import { isTauriAvailable, clipboardWriteText, clipboardReadText } from "../ipc"
 import { insertTextForTodo } from "../ui/todoDrag";
 import { handleRightClick } from "./contextMenu";
 import { DECRQM_ANSI, DECRQM_DEC, decrqmMode, decrqmReply } from "./decrqm";
+import { reapParamsFor } from "./persistence";
 
 /** Mirrors the Rust `SessionEvent` (serde tag = "kind", content = "data"). */
 type SessionEvent =
@@ -863,8 +864,17 @@ export class Pane {
     return this.fontSize;
   }
 
-  /** Tear down xterm + observer + backend session (on pane close). */
-  dispose(): void {
+  /** Tear down xterm + observer + backend session.
+   *
+   *  `reap` distinguishes the two teardown intents behind detach-on-quit,
+   *  kill-on-close (Architecture §4.10): an EXPLICIT close (X / "Close pane" /
+   *  project delete) passes `{ reap: true }` to also DESTROY the server-side
+   *  tmux session, so persisted sessions don't pile up; a quit / project switch
+   *  / transport drop just closes the channel, which DETACHES tmux (the remote
+   *  session stays alive to re-attach). A no-op for non-persistent / local panes
+   *  (`reapParamsFor` returns null). Best-effort — a reap never throws and never
+   *  blocks the teardown. */
+  dispose(opts: { reap?: boolean } = {}): void {
     this.closed = true; // unify the inactive flag so any deferred refit/recover no-ops
     this.observer.disconnect();
     this.disposeDprWatch?.();
@@ -874,6 +884,10 @@ export class Pane {
       this.watchdog = null;
     }
     errorWedgeChecks.delete(this.checkWedgeAfterError);
+    if (opts.reap) {
+      const params = reapParamsFor(this.spawnConfig);
+      if (params) void invoke("reap_session", { params }).catch(() => {});
+    }
     if (this.backendId !== null) {
       void invoke("close", { id: this.backendId }).catch(() => {});
       this.backendId = null;

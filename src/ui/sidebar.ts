@@ -578,9 +578,10 @@ export class Sidebar {
   }
 
   /**
-   * Delete a project: confirm, tear down its panes (each pane.dispose() reaps its
-   * backend — NO separate reap), drop its in-memory SSH secret, remove it from the
-   * catalog, then settle the selection. The order matters:
+   * Delete a project: confirm, tear down its panes (workstation.deleteProject
+   * disposes each with `{ reap: true }`, killing its server-side tmux session),
+   * drop its in-memory SSH secret, remove it from the catalog, then settle the
+   * selection. The order matters:
    *  1) confirm (same window.confirm gate the pane close uses);
    *  2) compute the fallback from PRE-delete state (so the active-deletion case
    *     can mount a survivor FIRST, keeping the workstation's layout non-null);
