@@ -2,6 +2,35 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-22 — Fix ssh+tmux drag-to-copy: modifier-forced selection + copy-on-select
+- **Symptom (user):** once tmux manages the ssh session, dragging to select/copy fails —
+  "the block selection is released the instant I drag." Text can't be selected, so nothing copies.
+- **Root cause (code):** tmux turns on mouse tracking (SGR mouse mode), so xterm.js reports a bare
+  drag to the app (tmux) instead of making a local selection → the nascent selection is cleared.
+  xterm v6's override rule is `shouldForceSelection(e) = isMac ? (e.altKey &&
+  macOptionClickForcesSelection) : e.shiftKey`, and `macOptionClickForcesSelection` defaults to
+  `false`. The pane never set it (`buildTerminal()` used an inline options literal), so on **macOS**
+  — the dev/use platform — there was NO modifier that could force a local selection over tmux mouse
+  mode. (On the Windows target `shiftKey` already works, flag-independent, which is why it only bit
+  on the Mac.)
+- **Fix (frontend only, terminal-scoped):**
+  - `src/term/terminalOptions.ts` (new, pure): `buildTerminalOptions(fontFamily, fontSize)` returns
+    the xterm option set with `macOptionClickForcesSelection: true` (plus the existing cursorBlink /
+    allowProposedApi / #1e1e1e·#e6e6e6 theme). `pane.ts buildTerminal()` now calls it instead of an
+    inline literal, so the flag is re-applied on every terminal resurrection.
+  - `src/term/selectionCopy.ts` (new, pure): `handleSelectionCopy(term, clip)` copies a non-empty
+    selection to the clipboard WITHOUT clearing it (highlight persists) → PuTTY / X11-primary model,
+    consistent with the existing right-click copy/paste. `pane.ts` wires it on a container `mouseup`
+    (left button only), late-bound `this.term` so it survives a resurrection, fire-and-forget with
+    the same rejection-swallow as the contextmenu handler.
+- **Usage:** hold a modifier and drag — **macOS ⌥(Option)+drag, Windows/Linux Shift+drag** — to
+  select over tmux; release copies it automatically. Right-click still pastes. A bare (no-modifier)
+  drag intentionally still goes to tmux (pane select / scroll / resize).
+- **Evidence:** `npm run build` clean; `npm run test:unit` 105/105 (+6: `tests/terminalOptions.test.ts`
+  ×3, `tests/selectionCopy.test.ts` ×3). Right-click copy/paste and local-shell selection unaffected.
+- **On-device gate:** confirm on a real ssh+tmux remote that ⌥/Shift+drag selects and copies, and
+  that a bare drag still drives tmux mouse mode.
+
 ## 2026-07-14 — Activate transparent tmux persistence (the unwired last mile)
 - **Symptom (user):** unlike the original (Swift) app, sessions weren't saved to tmux and revived on
   the next launch. Root cause found in code: the whole persistence ENGINE is built + tested in Rust

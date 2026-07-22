@@ -101,6 +101,17 @@ boundary).
   session survives). Provisioning tmux onto tmux-less remotes at connect is a
   documented P1 follow-up (the launcher already falls back to a plain shell when
   tmux is absent, so persistence is best-effort, never a hard failure).
+- **Terminal selection & clipboard is a PuTTY-style model** — left-drag selects
+  and copies (copy-on-select, `src/term/selectionCopy.ts` wired on a container
+  `mouseup`; the highlight is kept, not cleared), right-click pastes (or copies +
+  clears when there is a selection, `src/term/contextMenu.ts`). The crux for
+  ssh+tmux is `macOptionClickForcesSelection: true` (`src/term/terminalOptions.ts`,
+  the pure options builder used by `pane.ts buildTerminal()`): xterm reports a bare
+  drag to the app when tmux/vim has mouse tracking on — clearing the nascent
+  selection — so a modifier is needed to force xterm's OWN selection. xterm v6's
+  rule is `isMac ? (altKey && macOptionClickForcesSelection) : shiftKey`; with the
+  flag off (the default) NO modifier can force a selection over tmux mouse mode on
+  macOS. With it on: **macOS ⌥(Option)+drag, Windows/Linux Shift+drag** (2026-07-22).
 - **Tauri `Channel`, not events** — events are JSON-only and not built for
   throughput; one `Channel` per pane carries coalesced byte batches.
 - **Output coalescing + (W0) flow control** — WebView2 binary IPC is the slow

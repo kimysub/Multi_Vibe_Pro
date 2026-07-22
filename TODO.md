@@ -107,6 +107,16 @@
     (정확한 throw 시퀀스+스택)를 사용자가 제공하면, 그 시퀀스 전용 핸들러/무력화로 웨지 자체 제거 →
     딜레이·번쩍임 완전 소멸. 부활은 안전망으로 유지.
 
+- [x] **ssh+tmux 드래그-복사 수정 (2026-07-22)** — tmux가 마우스 트래킹을 켜면 xterm이 bare drag를 앱으로
+  리포트해 로컬 선택이 즉시 해제되던 버그. xterm v6 규칙 `isMac ? (altKey && macOptionClickForcesSelection)
+  : shiftKey` 에서 옵션 기본값이 false라 macOS에선 어떤 modifier로도 선택 강제가 불가했음. `src/term/
+  terminalOptions.ts`(순수 옵션 빌더, `macOptionClickForcesSelection:true`) + `src/term/selectionCopy.ts`
+  (copy-on-select, 선택 유지) 신설; `pane.ts buildTerminal()`가 빌더 사용(부활마다 재적용), 생성자가
+  container `mouseup`(좌클릭)에 copy-on-select 배선. 사용법: **macOS ⌥+drag, Win/Linux Shift+drag**.
+  build clean, 유닛 105/105(+6).
+  - [ ] **on-device gate** — 실제 ssh+tmux 원격에서 ⌥/Shift+drag 선택·복사 확인 및 bare drag가 여전히
+    tmux 마우스 모드(pane 선택/스크롤/리사이즈)를 구동하는지 확인.
+
 - [x] **세션 우클릭 copy/paste (PuTTY식, 2026-07-13)** — 터미널 pane 우클릭 시 선택 영역 있으면 즉시
   복사+선택 해제, 없으면 커서에 붙여넣기(`term.paste`, bracketed-paste 자동). 순수 결정 로직
   `src/term/contextMenu.ts`(주입식 TerminalSurface+ClipboardIO, 유닛 5건) + `ipc.clipboardReadText`

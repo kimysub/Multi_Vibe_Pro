@@ -19,6 +19,8 @@ import { invoke, Channel } from "@tauri-apps/api/core";
 import { isTauriAvailable, clipboardWriteText, clipboardReadText } from "../ipc";
 import { insertTextForTodo } from "../ui/todoDrag";
 import { handleRightClick } from "./contextMenu";
+import { handleSelectionCopy } from "./selectionCopy";
+import { buildTerminalOptions } from "./terminalOptions";
 import { DECRQM_ANSI, DECRQM_DEC, decrqmMode, decrqmReply } from "./decrqm";
 import { reapParamsFor } from "./persistence";
 
@@ -246,6 +248,18 @@ export class Pane {
       }).catch(() => {});
     });
 
+    // Copy-on-select (PuTTY-style): releasing a LEFT-button drag that left a
+    // selection copies it to the clipboard (the highlight is kept — no clear).
+    // Combined with macOptionClickForcesSelection (terminalOptions.ts) this makes
+    // ⌥Option+drag on macOS / Shift+drag on Windows a one-gesture copy even while
+    // tmux has mouse tracking on. Bound once on the STABLE container, reads
+    // `this.term` late-bound so it survives a resurrection; fire-and-forget with
+    // the same rejection-swallow rationale as the contextmenu handler above.
+    container.addEventListener("mouseup", (e) => {
+      if (e.button !== 0) return;
+      void handleSelectionCopy(this.term, { write: clipboardWriteText }).catch(() => {});
+    });
+
     // Keep the PTY size in lockstep with the container (drives window_change).
     // References `this.fit` late-bound, so it follows a resurrected terminal.
     this.observer = new ResizeObserver(() => {
@@ -271,15 +285,16 @@ export class Pane {
    *  dpr watch, watchdog) is set up once in the constructor and survives a
    *  rebuild because it references `this.*` late-bound. */
   private buildTerminal(): void {
-    const term = new Terminal({
+    const term = new Terminal(
       // Preserve a user font override across a rebuild (setFontFamily mirrors the
-      // resolved stack onto the container dataset).
-      fontFamily: this.container.dataset.terminalFont || FONT_STACK_DEFAULT,
-      fontSize: this.fontSize,
-      cursorBlink: true,
-      allowProposedApi: true,
-      theme: { background: "#1e1e1e", foreground: "#e6e6e6" },
-    });
+      // resolved stack onto the container dataset). Options (incl. the tmux
+      // drag-selection override) come from the pure builder so they are re-applied
+      // on every resurrection and unit-tested — see terminalOptions.ts.
+      buildTerminalOptions(
+        this.container.dataset.terminalFont || FONT_STACK_DEFAULT,
+        this.fontSize,
+      ),
+    );
     this.term = term;
 
     this.fit = new FitAddon();
