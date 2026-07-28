@@ -77,6 +77,17 @@ export class CatalogStore {
     this.save();
   }
 
+  /** The persisted sidebar-collapsed state (defaults to expanded/false). */
+  get sidebarCollapsed(): boolean {
+    return this.catalog.sidebar_collapsed ?? false;
+  }
+
+  /** Set the sidebar-collapsed state and persist. */
+  setSidebarCollapsed(collapsed: boolean): void {
+    this.catalog = { ...this.catalog, sidebar_collapsed: collapsed };
+    this.save();
+  }
+
   /** Add a project, select it, and persist. */
   createProject(project: Project): void {
     this.catalog = addProject(this.catalog, project);

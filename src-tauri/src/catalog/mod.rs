@@ -16,6 +16,10 @@ pub struct Catalog {
     /// None/absent = the frontend's default bundled-D2Coding stack.
     #[serde(default)]
     pub terminal_font: Option<String>,
+    /// App-wide (not per-project) sidebar collapsed state. None/absent = the
+    /// frontend's default expanded state.
+    #[serde(default)]
+    pub sidebar_collapsed: Option<bool>,
 }
 
 impl Catalog {
@@ -73,6 +77,21 @@ mod tests {
         let legacy: Catalog =
             serde_json::from_str(r#"{"projects":[]}"#).expect("deserialize legacy catalog");
         assert_eq!(legacy.terminal_font, None);
+    }
+
+    /// `sidebar_collapsed` (frontend field name) round-trips, and a catalog
+    /// written BEFORE the field existed still loads (serde default = None).
+    #[test]
+    fn sidebar_collapsed_round_trips_and_defaults() {
+        let with: Catalog = serde_json::from_str(r#"{"projects":[],"sidebar_collapsed":true}"#)
+            .expect("deserialize with sidebar_collapsed");
+        assert_eq!(with.sidebar_collapsed, Some(true));
+        let json = serde_json::to_string(&with).expect("serialize");
+        assert!(json.contains(r#""sidebar_collapsed":true"#));
+
+        let legacy: Catalog =
+            serde_json::from_str(r#"{"projects":[]}"#).expect("deserialize legacy catalog");
+        assert_eq!(legacy.sidebar_collapsed, None);
     }
 
     /// The SHARED IPC CONTRACT: a JSON catalog with the exact frontend field names

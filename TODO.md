@@ -58,6 +58,14 @@
     stage→commit→push round-trip, branch checkout/create, stash push/apply/pop/drop, discard. The list/diff
     navigation, keybindings, and graceful no-backend degradation are browser-verifiable (`npm run dev`).
 
+- [x] **Collapsible left sidebar** (2026-07-28) — chevron toggle on the sidebar's edge
+  collapses/expands `#sidebar`, reclaiming space for the terminal; state persists via
+  `Catalog.sidebar_collapsed` (Rust + TS, mirrors `terminal_font`). No keyboard shortcut,
+  no resizing — click-only for this iteration. `cargo test` 138/138, `npm run build` clean.
+  - [ ] **on-device gate (manual)** — the Rust/TS round-trip is covered by an automated
+    test, but confirm collapsed/expanded state actually survives a real Tauri app quit +
+    relaunch (not just a `npm run dev` reload, which has no backend to persist through).
+
 - [x] **ToDo → pane drag & drop** — sidebar ToDo rows are `draggable`; dropping one on a pane TYPES its text at that pane's prompt (no Enter — type-only, never auto-runs) and PINS it at the pane top (`.pane-pins`, persistent — cleared when the ToDo is marked done/deleted in the sidebar via `workstation.unpinTodoEverywhere`). Requires `dragDropEnabled:false` in tauri.conf.json (Tauri swallows HTML5 DnD otherwise). Drop targets the pane under the cursor (bound in `adoptPane`, not the focused pane); capture-phase `drop`/`dragover` + `preventDefault` so xterm's hidden textarea can't swallow it. Pure payload/normalize in `src/ui/todoDrag.ts` (7 TS tests; npm 70 green, tsc+vite clean).
   - [ ] **on-device gate (Windows app)** — confirm a live session receives the typed text with the cursor left at end-of-line (no Enter). DnD/badge/highlight themselves are browser-verifiable.
 

@@ -146,6 +146,41 @@ body {
   color: #fff;
 }
 
+#sidebar[hidden] {
+  display: none;
+}
+
+/* Chevron grab-handle pinned to the live sidebar/terminal boundary (tracks
+   --sidebar-width so it never drifts from the column edge, collapsed or not). */
+.sidebar-toggle {
+  position: absolute;
+  top: 50%;
+  /* max(10px, ...) keeps the button fully on-screen when collapsed (width:0
+     would otherwise center it half off the left viewport edge — half the
+     sidebar/terminal seam, not the window edge itself). 10px = half the
+     button's own 20px width, the minimum left at which it stays clipped-free. */
+  left: max(10px, var(--sidebar-width, 280px));
+  transform: translate(-50%, -50%);
+  z-index: 40;
+  width: 20px;
+  height: 40px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #3b3b3b;
+  border-radius: 4px;
+  background-color: #2b2b2b;
+  color: #cfcfcf;
+  cursor: pointer;
+}
+
+.sidebar-toggle:hover {
+  background-color: #3b82f6;
+  border-color: #3b82f6;
+  color: #fff;
+}
+
 .empty-hint {
   color: #6b6b6b;
   font-style: italic;

@@ -2,6 +2,36 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-28 — Add collapsible left sidebar (chevron toggle)
+- **What:** the left `#sidebar` can now be collapsed/expanded via a chevron
+  button pinned to its edge, reclaiming horizontal space for the terminal. The
+  collapsed/expanded state persists across app restarts (app-wide, not
+  per-project).
+- **Design note:** the right file/git panel already had an equivalent-looking
+  toggle (`main.ts` flips `filePanelEl.hidden`, `#file-panel[hidden]{display:none}`
+  collapses its `auto`-sized grid track) — but the sidebar's track is a FIXED
+  length (`grid-template-columns: var(--sidebar-width, 280px) ...`), so hiding
+  the aside alone would not reclaim the space (the track would stay 280px wide
+  and empty). This adds `#sidebar[hidden]{display:none}` (needed because
+  `.sidebar{display:flex}` otherwise wins over the browser's default `[hidden]`
+  styling) AND flips `--sidebar-width` between `0px`/`280px` from `main.ts`.
+  The new `.sidebar-toggle` chevron reads `left: var(--sidebar-width)`, so it
+  always sits right on the live sidebar/terminal boundary with no separate
+  positioning math.
+- **Persistence:** `Catalog.sidebar_collapsed` (optional bool, `None`/absent =
+  expanded) added on both sides of the IPC contract — `src-tauri/src/catalog/mod.rs`
+  (`#[serde(default)]`, mirrors `terminal_font`) and `src/ipc.ts` +
+  `CatalogStore.sidebarCollapsed`/`setSidebarCollapsed` (`src/ui/catalogStore.ts`,
+  mirrors `terminalFont`/`setTerminalFont`). A pre-existing catalog.json without
+  the key still loads, defaulting to expanded.
+- **Scope:** click-only — no keyboard shortcut and no sidebar resizing (it
+  wasn't resizable before this change either). The toggle wiring touches only
+  `#shell`'s CSS variable, `#sidebar.hidden`, and the `CatalogStore` — it never
+  calls into `Workstation`/`Sidebar`, so toggling never disturbs pane identity
+  or triggers a reconnect.
+- **Evidence:** `cargo test` 138/138 (+1 new: `sidebar_collapsed_round_trips_and_defaults`);
+  `npm run build` (tsc + vite) clean.
+
 ## 2026-07-22 — Fix ssh+tmux drag-to-copy: modifier-forced selection + copy-on-select
 - **Symptom (user):** once tmux manages the ssh session, dragging to select/copy fails —
   "the block selection is released the instant I drag." Text can't be selected, so nothing copies.

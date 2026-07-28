@@ -44,7 +44,18 @@ async function boot(): Promise<void> {
   const sidebarEl = document.getElementById("sidebar");
   const filePanelEl = document.getElementById("file-panel");
   const statusBarEl = document.getElementById("status-bar");
-  if (!center || !toolbarEl || !sidebarEl || !filePanelEl || !statusBarEl) return;
+  const shellEl = document.getElementById("shell");
+  const sidebarToggle = document.getElementById("sidebar-toggle");
+  if (
+    !center ||
+    !toolbarEl ||
+    !sidebarEl ||
+    !filePanelEl ||
+    !statusBarEl ||
+    !shellEl ||
+    !sidebarToggle
+  )
+    return;
 
   const statusBar = new StatusBar(statusBarEl);
 
@@ -186,6 +197,24 @@ async function boot(): Promise<void> {
   });
   syncToggle();
   toolbarEl.append(toggle);
+
+  // A shell-level toggle to collapse/expand the LEFT sidebar. Setting the
+  // --sidebar-width custom property drives the #shell grid column (styles.css),
+  // while `hidden` drops the aside from layout/hit-testing; the toggle button's
+  // own label mirrors the current state. Persisted via the CatalogStore so the
+  // choice survives a reload, mirroring the terminalFont get/set pattern.
+  const applySidebarCollapsed = (collapsed: boolean): void => {
+    shellEl.style.setProperty("--sidebar-width", collapsed ? "0px" : "280px");
+    sidebarEl.hidden = collapsed;
+    sidebarToggle.textContent = collapsed ? "›" : "‹";
+    sidebarToggle.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  };
+  applySidebarCollapsed(store.sidebarCollapsed);
+  sidebarToggle.addEventListener("click", () => {
+    const next = !store.sidebarCollapsed;
+    store.setSidebarCollapsed(next);
+    applySidebarCollapsed(next);
+  });
 
   // Terminal font picker: curated monospace families, offered only when the OS
   // actually has them (document.fonts.check resolves system faces without any

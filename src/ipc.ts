@@ -87,6 +87,8 @@ export interface Catalog {
   /** Terminal font-family override (a bare family name). null/absent = the
    *  default bundled-D2Coding stack. App-wide, not per-project. */
   terminal_font?: string | null;
+  /** Sidebar collapsed state. null/absent = expanded. App-wide, not per-project. */
+  sidebar_collapsed?: boolean | null;
 }
 
 /**
