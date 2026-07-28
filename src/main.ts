@@ -46,6 +46,7 @@ async function boot(): Promise<void> {
   const statusBarEl = document.getElementById("status-bar");
   const shellEl = document.getElementById("shell");
   const sidebarToggle = document.getElementById("sidebar-toggle");
+  const sidebarResizer = document.getElementById("sidebar-resizer");
   if (
     !center ||
     !toolbarEl ||
@@ -53,7 +54,8 @@ async function boot(): Promise<void> {
     !filePanelEl ||
     !statusBarEl ||
     !shellEl ||
-    !sidebarToggle
+    !sidebarToggle ||
+    !sidebarResizer
   )
     return;
 
@@ -203,9 +205,15 @@ async function boot(): Promise<void> {
   // while `hidden` drops the aside from layout/hit-testing; the toggle button's
   // own label mirrors the current state. Persisted via the CatalogStore so the
   // choice survives a reload, mirroring the terminalFont get/set pattern.
+  // Tracks the user's chosen expanded width across a collapse/expand cycle
+  // (dragging the resizer updates this so re-expanding doesn't snap back to
+  // the 280px default). Not persisted across restarts, mirroring the file
+  // panel's own width, which also resets to its CSS default each launch.
+  let expandedSidebarWidth = 280;
   const applySidebarCollapsed = (collapsed: boolean): void => {
-    shellEl.style.setProperty("--sidebar-width", collapsed ? "0px" : "280px");
+    shellEl.style.setProperty("--sidebar-width", collapsed ? "0px" : `${expandedSidebarWidth}px`);
     sidebarEl.hidden = collapsed;
+    sidebarResizer.hidden = collapsed;
     sidebarToggle.textContent = collapsed ? "›" : "‹";
     sidebarToggle.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
   };
@@ -214,6 +222,30 @@ async function boot(): Promise<void> {
     const next = !store.sidebarCollapsed;
     store.setSidebarCollapsed(next);
     applySidebarCollapsed(next);
+  });
+
+  // Drag-to-resize the sidebar, mirroring FilePanel.installResizer's pointer
+  // wiring. The sidebar is the LEFT-most column (not the right-most like the
+  // file panel), so it grows as the pointer moves RIGHT; and its width lives
+  // entirely in --sidebar-width on #shell (the grid column), not an inline
+  // width on #sidebar itself.
+  sidebarResizer.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarEl.getBoundingClientRect().width;
+    const onMove = (m: PointerEvent): void => {
+      const w = Math.max(200, Math.min(560, startW + (m.clientX - startX)));
+      expandedSidebarWidth = w;
+      shellEl.style.setProperty("--sidebar-width", `${w}px`);
+    };
+    const onEnd = (): void => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
   });
 
   // Terminal font picker: curated monospace families, offered only when the OS

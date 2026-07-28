@@ -65,6 +65,21 @@
   - [ ] **on-device gate (manual)** — the Rust/TS round-trip is covered by an automated
     test, but confirm collapsed/expanded state actually survives a real Tauri app quit +
     relaunch (not just a `npm run dev` reload, which has no backend to persist through).
+  - [x] **Fix black-screen-on-collapse + add drag-resize** (2026-07-28) — root cause: pane
+    tiling (`Workstation.relayout()`) only re-ran on explicit pane actions or a real
+    `window resize`, never on the CSS-variable-driven grid change the sidebar (or the
+    pre-existing file-panel toggle) triggers, so panes kept stale geometry and exposed
+    `#shell`'s background. Fixed generally with a `ResizeObserver` on `Workstation`'s root.
+    Added `#sidebar-resizer` drag-to-resize (200–560px, session-only width, mirrors the file
+    panel's resizer but for the left column), with `pointercancel` handling. `cargo test`
+    138/138, `npm run build` clean, `npm run test:unit` 105/105. Architect-approved.
+    - [ ] **follow-up (non-blocking, architect-flagged)** — `FilePanel.installResizer`
+      (`src/filepanel/filePanel.ts:1175-1192`) has the identical missing-`pointercancel` gap
+      the sidebar resizer just fixed; worth closing there too in a future pass.
+    - [ ] **follow-up (non-blocking, architect-flagged)** — no unit test covers the sidebar
+      resizer's clamp/direction math (currently inlined in the `pointerdown` closure in
+      `main.ts`); low priority since the arithmetic is trivial, but would match this
+      codebase's usual pure-logic-gets-a-test-file convention if extracted.
 
 - [x] **ToDo → pane drag & drop** — sidebar ToDo rows are `draggable`; dropping one on a pane TYPES its text at that pane's prompt (no Enter — type-only, never auto-runs) and PINS it at the pane top (`.pane-pins`, persistent — cleared when the ToDo is marked done/deleted in the sidebar via `workstation.unpinTodoEverywhere`). Requires `dragDropEnabled:false` in tauri.conf.json (Tauri swallows HTML5 DnD otherwise). Drop targets the pane under the cursor (bound in `adoptPane`, not the focused pane); capture-phase `drop`/`dragover` + `preventDefault` so xterm's hidden textarea can't swallow it. Pure payload/normalize in `src/ui/todoDrag.ts` (7 TS tests; npm 70 green, tsc+vite clean).
   - [ ] **on-device gate (Windows app)** — confirm a live session receives the typed text with the cursor left at end-of-line (no Enter). DnD/badge/highlight themselves are browser-verifiable.

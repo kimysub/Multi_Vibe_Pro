@@ -2,6 +2,43 @@
 
 > Dated changelog, newest first.
 
+## 2026-07-28 — Fix black-screen-on-sidebar-collapse; add sidebar drag-resize
+- **Symptom (user):** collapsing the left sidebar (previous entry, same day) made
+  the terminal area flash to a solid dark void; expanding it fixed the view again.
+- **Root cause (code):** `Workstation.relayout()` (`src/workstation.ts`) positions
+  every pane as an absolutely-positioned `#terminal` child from
+  `this.root.clientWidth/clientHeight`, but was only ever invoked by explicit pane
+  actions (split/close/zoom/restore) or a `window "resize"` listener. The sidebar
+  toggle changes `#terminal`'s box purely via a CSS custom property
+  (`--sidebar-width` on `#shell`'s grid columns) — no window resize event fires, so
+  every pane kept its stale pixel rect, exposing `#shell`'s background (`#141414`)
+  in the newly (un)covered area. The identical gap was latent in the pre-existing
+  file-panel toggle/resize too.
+- **Fix (general, not sidebar-specific):** added a `ResizeObserver` in the
+  `Workstation` constructor, observing `this.root` (`#terminal`) and calling
+  `relayout()` on any actual box-size change, for any cause — a single fix at the
+  source instead of manual `relayout()` calls sprinkled at every toggle/resize call
+  site. Disconnected in `dispose()` for symmetry. The existing `window "resize"`
+  listener is left in place as harmless redundancy.
+- **Feature (requested alongside the fix):** drag-to-resize for the left sidebar —
+  `#sidebar-resizer`, a full-height handle living as an independent `#shell`
+  sibling (not nested inside `<aside id="sidebar">`, since `Sidebar` fully
+  `replaceChildren()`s its own root on every state change). Mirrors the file
+  panel's `installResizer`/`.lg-resizer` pattern, mirrored for direction (sidebar
+  is the left-most column, grows as the pointer moves right) and target (writes
+  `--sidebar-width` on `#shell`, not an inline width on `#sidebar`, since that's
+  what actually drives the grid column). Clamped to 200–560px. `pointercancel` is
+  handled alongside `pointerup` (mirroring `Workstation.attachDividerDrag`'s and
+  `Sidebar.beginTodoDrag`'s existing "divider-drag lesson"), so a drag interrupted
+  by the pointer leaving the window doesn't leave a dangling `pointermove`
+  listener. The collapse/expand toggle now tracks the dragged width
+  (`expandedSidebarWidth`) instead of hardcoding 280px, so a collapse→expand cycle
+  preserves it; the width itself is session-only (not persisted to the catalog),
+  matching the file panel's own un-persisted width.
+- **Evidence:** `cargo test` 138/138; `npm run build` (tsc+vite) clean; `npm run
+  test:unit` 105/105. Architect-reviewed (rejected once for a missing
+  `pointercancel` handler, fixed and re-approved).
+
 ## 2026-07-28 — Add collapsible left sidebar (chevron toggle)
 - **What:** the left `#sidebar` can now be collapsed/expanded via a chevron
   button pinned to its edge, reclaiming horizontal space for the terminal. The

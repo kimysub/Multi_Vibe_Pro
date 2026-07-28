@@ -118,6 +118,8 @@ export class Workstation {
   private activeProjectId: string | null = null;
   /** Per-project arrangements (layout/focus/zoom + owned leaf ids). */
   private readonly arrangements = new Map<string, ProjectArrangement>();
+  /** Re-layouts whenever `root`'s rendered box changes size (see constructor). */
+  private readonly resizeObserver: ResizeObserver;
 
   constructor(deps: WorkstationDeps, initialLayout: PaneLayout) {
     this.root = deps.root;
@@ -136,6 +138,17 @@ export class Workstation {
     this.disposeShortcuts = installShortcuts((action) => this.handleChord(action));
 
     window.addEventListener("resize", () => this.relayout());
+
+    // A window "resize" event fires only for the actual OS window. It does NOT
+    // fire when `root`'s box changes for other reasons — e.g. the sidebar or
+    // file-panel toggles/drags mutate a CSS grid-template custom property,
+    // which resizes `root` without any window resize. Left unhandled, every
+    // pane div keeps its stale pixel rect, exposing the shell's background
+    // through the newly (un)covered area. Observe `root` directly instead —
+    // this is a strict superset of the window listener above, kept as
+    // harmless redundancy.
+    this.resizeObserver = new ResizeObserver(() => this.relayout());
+    this.resizeObserver.observe(this.root);
   }
 
   /**
@@ -769,6 +782,7 @@ export class Workstation {
   dispose(): void {
     this.disposeShortcuts?.();
     this.disposeShortcuts = null;
+    this.resizeObserver.disconnect();
     for (const pane of this.panes.values()) pane.dispose();
     this.panes.clear();
   }

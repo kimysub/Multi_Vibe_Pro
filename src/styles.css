@@ -181,6 +181,26 @@ body {
   color: #fff;
 }
 
+/* Full-height drag handle pinned to the same live sidebar/terminal boundary
+   as the chevron (same left formula), so the edge is grabbable anywhere
+   along its height, not just near the chevron. z-index sits just under the
+   chevron's so the chevron remains clickable where the two overlap. */
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  left: max(10px, var(--sidebar-width, 280px));
+  transform: translateX(-50%);
+  height: 100%;
+  width: 6px;
+  z-index: 35;
+  cursor: col-resize;
+  background-color: transparent;
+}
+
+.sidebar-resizer:hover {
+  background-color: rgba(59, 130, 246, 0.4);
+}
+
 .empty-hint {
   color: #6b6b6b;
   font-style: italic;
