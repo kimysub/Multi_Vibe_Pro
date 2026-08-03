@@ -2,6 +2,40 @@
 
 > Dated changelog, newest first.
 
+## 2026-08-03 — Fix the ACTUAL cause of the sidebar-collapse layout bug (CSS grid auto-placement)
+- **Symptom (user):** after the 2026-07-28 `ResizeObserver` fix shipped, the user reported the
+  problem was still not resolved. Rather than guessing again, this time the app was actually
+  launched (`npm run dev` + headless Playwright) and measured — which showed the prior fix,
+  while a genuine and necessary improvement, was NOT sufficient: `#center`'s rendered width
+  after collapsing the sidebar was ~512px, not the ~1280px it should have been.
+- **Root cause (code):** `#shell`'s CSS grid (`grid-template-columns: var(--sidebar-width,
+  280px) minmax(0, 1fr) auto;`) has three region children — `#sidebar`, `#center`,
+  `#file-panel` — and NONE of them had an explicit `grid-column`. They relied entirely on
+  auto-placement, which assigns columns by DOCUMENT ORDER counting only PARTICIPATING
+  (non-`display:none`) items. Collapsing the sidebar sets `#sidebar` to `display:none` — since
+  it's the FIRST child, removing it from the count shifts every later item back one slot, so
+  `#center` (meant for column 2, the `1fr` track) got auto-placed into column 1 (the sidebar's
+  now-empty 0px track) instead. `getComputedStyle(#shell).gridTemplateColumns` correctly showed
+  `0px 1280px 0px` — the TRACK was sized right — but `#center` itself wasn't placed in it
+  anymore. Only `#status-bar` was already immune, because it alone had a pre-existing explicit
+  `grid-column: 1 / -1`. The prior `ResizeObserver` fix (2026-07-28) was necessary but could
+  never have fixed THIS — no amount of re-observing a cell's size change corrects which cell an
+  element is placed into.
+- **Fix:** added explicit `grid-column: 1/2/3` to `#sidebar`/`#center`/`#file-panel`
+  (`src/styles.css`) — placement is now immune to any sibling's `display:none` state, matching
+  `#status-bar`'s existing pattern.
+- **Evidence:** Playwright-measured before/after (headless, `npm run dev`): collapsed `#center`
+  width now 1280px (full viewport) instead of ~512px; file-panel position/width unaffected when
+  combined with sidebar collapse/expand in either order; drag-resize + collapse/expand still
+  preserves the dragged width. `cargo test` 138/138, `npm run test:unit` 105/105, `npm run
+  build` clean. Architect-reviewed and approved (including independently re-running the same
+  Playwright measurements).
+- **Lesson:** the 2026-07-28 fix was verified by architect code review + unit tests, but never
+  actually run in a browser — the acceptance criteria said "confirm via code review" instead of
+  "confirm by measuring the live DOM," which is exactly why this survived one full review round.
+  Any future layout-affecting fix should include an actual before/after `getBoundingClientRect()`
+  measurement, not just a reading of the code that's supposed to produce it.
+
 ## 2026-07-28 — Fix black-screen-on-sidebar-collapse; add sidebar drag-resize
 - **Symptom (user):** collapsing the left sidebar (previous entry, same day) made
   the terminal area flash to a solid dark void; expanding it fixed the view again.

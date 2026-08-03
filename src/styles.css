@@ -47,7 +47,21 @@ body {
   background-color: #141414;
 }
 
+/* Explicit grid-column placement for the three shell regions. Required
+   because #sidebar and #file-panel each independently toggle `display:none`
+   (collapse / hide-by-default) — CSS Grid auto-placement assigns columns by
+   DOCUMENT ORDER among only the PARTICIPATING (non-display:none) items, so
+   hiding #sidebar (the first child) shifts #center into column 1 (the now-
+   empty 0px column) instead of its intended 1fr column. That auto-placement
+   shift, not a color/paint issue, is what made the terminal render at the
+   wrong (tiny) size after collapsing the sidebar. Pinning each region's
+   column explicitly makes placement immune to any sibling's display:none. */
+#sidebar {
+  grid-column: 1;
+}
+
 #center {
+  grid-column: 2;
   position: relative;
   min-width: 0;
   display: grid;
@@ -56,6 +70,7 @@ body {
 }
 
 #file-panel {
+  grid-column: 3;
   position: relative;
   width: var(--file-panel-width, 460px);
   min-width: 300px;

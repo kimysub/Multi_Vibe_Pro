@@ -80,6 +80,17 @@
       resizer's clamp/direction math (currently inlined in the `pointerdown` closure in
       `main.ts`); low priority since the arithmetic is trivial, but would match this
       codebase's usual pure-logic-gets-a-test-file convention if extracted.
+    - [x] **Fix the ACTUAL cause — CSS grid auto-placement** (2026-08-03) — the ResizeObserver
+      fix above was necessary but NOT sufficient: user reported it still wasn't resolved.
+      Actually launching the app (`npm run dev` + Playwright) and measuring showed `#center`
+      landed in the wrong grid column (the collapsed sidebar's own 0px track) once `#sidebar`
+      went `display:none`, because none of `#sidebar`/`#center`/`#file-panel` had an explicit
+      `grid-column` — pure auto-placement, which counts only non-`display:none` participants
+      and re-numbers everyone after a hidden sibling. Fixed with explicit `grid-column: 1/2/3`
+      on all three (`src/styles.css`), matching `#status-bar`'s existing `grid-column: 1 / -1`
+      pattern. Playwright-verified numerically (collapsed width now the full viewport, not
+      ~512px); `cargo test` 138/138, `npm run test:unit` 105/105, `npm run build` clean.
+      Architect re-verified with its own independent Playwright measurements.
 
 - [x] **ToDo → pane drag & drop** — sidebar ToDo rows are `draggable`; dropping one on a pane TYPES its text at that pane's prompt (no Enter — type-only, never auto-runs) and PINS it at the pane top (`.pane-pins`, persistent — cleared when the ToDo is marked done/deleted in the sidebar via `workstation.unpinTodoEverywhere`). Requires `dragDropEnabled:false` in tauri.conf.json (Tauri swallows HTML5 DnD otherwise). Drop targets the pane under the cursor (bound in `adoptPane`, not the focused pane); capture-phase `drop`/`dragover` + `preventDefault` so xterm's hidden textarea can't swallow it. Pure payload/normalize in `src/ui/todoDrag.ts` (7 TS tests; npm 70 green, tsc+vite clean).
   - [ ] **on-device gate (Windows app)** — confirm a live session receives the typed text with the cursor left at end-of-line (no Enter). DnD/badge/highlight themselves are browser-verifiable.
