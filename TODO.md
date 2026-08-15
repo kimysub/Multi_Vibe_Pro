@@ -22,6 +22,79 @@
   - [ ] **New version line** — when cutting `0.2.x`, bump the base version in `tauri.conf.json` +
     `package.json` (the run-number suffix is appended automatically in CI).
 
+## P0 — 2026-08-15 four-bug fixes: Windows on-device gates (Gate 2)
+
+> Gate 1 (unit tests + build, reachable on the macOS dev box) is MET for everything below:
+> `tsc` clean, `test:unit` 160/160, `build` clean, `cargo test` 139, app boots.
+> Gate 2 is the Windows WebView2 app. **Nothing here gets `[x]` until a ⇅ dump proves it** —
+> the 2026-07-28 and 2026-08-03 fixes both passed review and failed in the field precisely
+> because they were verified in Chromium. See `HISTORY.md` 2026-08-15.
+
+- [ ] **A · blackout — test ONE VARIABLE AT A TIME.** Three independent defences shipped
+      together (width-0 collapse, global repaint, GPU escalation+toggle). If they land together
+      and the symptom vanishes, we still will not know which mattered, and the next regression
+      restarts from zero — the exact trap of the last two attempts. Order:
+  - [ ] **1. GPU toggle OFF, then collapse the sidebar.** The single cleanest falsifier. If the
+        window STILL goes black with WebGL off app-wide, the GPU hypothesis is dead and the
+        cause is compositor/layout, not xterm's renderer.
+  - [ ] **2. If it does not blank with GPU off:** re-enable GPU, reproduce, hit ⇅, and read
+        `gpu.contextLossCount`. Non-zero confirms context loss. **Zero does NOT clear the GPU** —
+        a WebView2 GPU-process failure may never dispatch `webglcontextlost` to JS (worker-1's
+        open counter-argument, HISTORY 2026-08-15).
+  - [ ] **3. Only then** judge the width-0 collapse and the repaint nudge.
+  - [ ] Use the `collapse×20` button (enable with `localStorage.setItem("mvp:debug","1")` —
+        the Tauri window has no address bar) to make the repro deterministic.
+- [ ] **B · right-click paste** — no-selection right-click pastes on the first try, 20/20;
+      20 stray clicks with micro-drag leave the clipboard unchanged; 1-character drag still copies.
+- [ ] **C · SSH copy/paste** — Shift+drag → `Ctrl+Shift+C` → `Ctrl+Shift+V` round-trips exactly;
+      `Ctrl+C` still sends SIGINT inside vim; Windows CRLF does not double-space in a shell.
+- [ ] **D · Korean IME** — 50 Hangul lines each ending in Enter, over ssh+tmux: count losses and
+      duplicates. **Capture the ⇅ dump either way** — `ime` (emission order) and `resurrections`
+      are what decide between the three competing mechanisms below.
+  - [ ] **Free falsifier, do this first:** if `resurrections` is `0` in a dump taken right after
+        the symptom, the "rebuild destroyed the textarea mid-composition" hypothesis is dead and
+        the deferral shipped here is not the fix (it remains correct insurance).
+  - [ ] Hangul column alignment at 100% / 125% / 150% Windows display scaling; record `cell`
+        from the dump. A NON-INTEGER cell width is the leading hypothesis for the drift.
+
+## P0 — follow-ups opened by the 2026-08-15 work
+
+- [ ] **Write-ordering race on the input path (NEW, not in the plan — verified by inspection).**
+      `Pane.writeBytes` fires `invoke("write", …)` with no await and no queue; `write` is
+      `#[tauri::command] pub async fn` (`commands.rs:143`), so each call is an independently
+      spawned task racing to `tx.send(Cmd::Write(..))` (`ssh_session.rs:262`). The mpsc is FIFO
+      but the tasks are not ordered. A committed Hangul syllable + an immediate Enter is exactly
+      two writes from one JS turn — which explains "last character lost or duplicated" with no
+      IME internals involved, and explains why it is worse over SSH. **Decide it with the new
+      IME trace before fixing anything else in Phase 4:** if `data` entries are correctly
+      ordered and the remote still shows a swap, the fault is transport-level. Likely fix is a
+      per-pane write chain or a microtask coalescing buffer; both touch the hottest path in the
+      app, so this needs its own change and its own on-device gate.
+- [ ] **D1 keydown queue — declared deferral, not an oversight.** The plan's leading D1 fix (queue
+      `isComposing`/keyCode-229 keydowns, flush in order after `compositionend`) was NOT
+      implemented. Gated on the first Windows trace dump: implement only if the trace shows
+      xterm emitting out of order. If the trace is ordered, the bug is the write race above and
+      this queue would be a third speculative change to the keystroke hot path.
+- [ ] **`@xterm/addon-unicode11`** — deferred from the plan. Hangul U+AC00–D7A3 is width 2 in
+      both Unicode v6 and v11, so it cannot explain the reported Hangul misalignment. Revisit
+      only if mixed CJK/emoji misalignment is reported. (Adding an xterm addon is not free here:
+      `src/term/decrqm.ts` documents a production-only minify bug in an xterm code path.)
+- [ ] **Multi-line paste indicator** — deferred from the plan (needs `statusBar` + `main.ts` +
+      `workstation` co-edited). `pasteFromClipboard()` already returns the line count.
+- [ ] **`catalogStore.ts` is untestable under `node --test`** — it value-imports `saveCatalog`
+      from `ipc.ts`, whose extensionless `@tauri-apps` imports do not resolve under node ESM.
+      That is why `terminalFont`, `sidebarCollapsed` and the new `gpuRendering` accessors have no
+      JS tests (the Rust round-trip test covers the persistence side). Fixing the import chain is
+      real work and deserves its own change.
+- [ ] **Lifecycle code has no test harness** — `Pane.copySelection`/`pasteFromClipboard`/
+      `setWebglEnabled`, `Workstation.copyFocusedSelection`/`pasteIntoFocused`/`setWebglEnabled`,
+      `escalateWebglLoss` + the latch, and `flushDeferredResurrect` are executed by no test. The
+      pure-module discipline is good but drew the line so that all lifecycle logic fell outside
+      it — which is why a 154/154 green suite once coexisted with a `pane.ts` that did not
+      typecheck. Consider a jsdom or Playwright-driven harness for this layer.
+- [ ] **`collapse×20` writes the catalog 20 times** (each toggle persists), where the real
+      gesture writes once. Harmless, but the stress path is not quite the user path.
+
 ## P0 — make it a real SSH terminal
 - [x] **W1** — russh connect → `check_server_key` TOFU (ported `hostkey` verifier wired) → publickey + password + multi-round keyboard-interactive auth. OpenSSH key import (ed25519, incl. passphrase). `Config.keepalive_interval` (15s). `SshSession` behind the unified async `Session` trait; one owning task per connection (bounded mpsc). In-process russh fixture + 13 tests (50 total green). No C toolchain (`cargo tree` clean).
   - [ ] **W1 follow-up** — exercise MFA against a real keyboard-interactive server (manual gate); rsa/passphrase import paths beyond ed25519.

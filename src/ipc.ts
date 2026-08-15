@@ -89,6 +89,13 @@ export interface Catalog {
   terminal_font?: string | null;
   /** Sidebar collapsed state. null/absent = expanded. App-wide, not per-project. */
   sidebar_collapsed?: boolean | null;
+  /** WebGL terminal rendering. null/absent = ENABLED (the default). This is an
+   *  escape hatch, not a setting with a "safe" off position: turning it off
+   *  drops every pane to the DOM renderer so a user hitting a GPU-side failure
+   *  (WebView2 blanking the window, fractional-cell glyph misalignment at
+   *  125%/150% Windows DPI) can confirm the cause and keep working without a
+   *  new build. App-wide, not per-project. */
+  gpu_rendering?: boolean | null;
 }
 
 /**

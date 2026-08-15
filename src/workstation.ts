@@ -30,7 +30,7 @@ import {
   fromJSON,
   arrangementForProject,
 } from "./layout/paneLayout";
-import { Pane, SpawnConfig, FONT_MIN, FONT_MAX, FONT_DEFAULT } from "./term/pane";
+import { Pane, SpawnConfig, FONT_MIN, FONT_MAX, FONT_DEFAULT, isWebglLatched } from "./term/pane";
 import { withSshPersistence } from "./term/persistence";
 import { PaneRouter } from "./router";
 import { installShortcuts, ChordAction } from "./shortcuts";
@@ -111,6 +111,10 @@ export class Workstation {
   private fontSize = FONT_DEFAULT;
   /** Terminal font-family override applied to every pane (null = default stack). */
   private fontFamily: string | null = null;
+  /** WebGL renderer toggle applied to every pane (true = WebGL, matching the
+   *  existing default). Mirrors fontSize/fontFamily: stored here so a NEW pane
+   *  (adoptPane) picks up the current value immediately. */
+  private webglEnabled = true;
   private lastTiles: Tile[] = [];
   private disposeShortcuts: (() => void) | null = null;
 
@@ -172,9 +176,17 @@ export class Workstation {
     // (the id is persisted in `pane_layout`). Local shells pass through
     // untouched. The Pane stores this enriched config, so `reconnect()` re-uses
     // the same persistent+tmux_id and `tmux new-session -A` re-attaches.
-    const pane = new Pane(sessionId, el, withSshPersistence(spawn, sessionId), {
-      onRequestFocus: (id) => this.router.focus(id),
-    });
+    // The renderer choice is a CONSTRUCTION option, not a post-hoc call: a pane
+    // built with WebGL and switched off a moment later acquires and destroys a
+    // GPU context on every launch and every split. Font settings stay post-hoc —
+    // they only re-measure, they do not touch the GPU.
+    const pane = new Pane(
+      sessionId,
+      el,
+      withSshPersistence(spawn, sessionId),
+      { onRequestFocus: (id) => this.router.focus(id) },
+      { webglEnabled: this.webglEnabled },
+    );
     pane.setFontSize(this.fontSize);
     pane.setFontFamily(this.fontFamily);
     this.panes.set(sessionId, pane);
@@ -368,6 +380,14 @@ export class Workstation {
       case "font-reset":
         this.setFont(FONT_DEFAULT);
         break;
+      case "copy-selection":
+        // handleChord is synchronous; fire-and-forget the async delegate the
+        // same way pane.ts handles its own clipboard promises.
+        void this.copyFocusedSelection().catch(() => {});
+        break;
+      case "paste-clipboard":
+        void this.pasteIntoFocused().catch(() => {});
+        break;
     }
   }
 
@@ -499,6 +519,24 @@ export class Workstation {
     this.toggleZoom(this.router.focusedSessionId);
   }
 
+  /** Copy the focused pane's current selection to the clipboard (≙
+   *  Ctrl+Shift+C). Delegates to `Pane.copySelection()`; `false` when there is
+   *  no focused pane or nothing selected. */
+  copyFocusedSelection(): Promise<boolean> {
+    const pane = this.paneFor(this.router.focusedSessionId);
+    if (!pane) return Promise.resolve(false);
+    return pane.copySelection();
+  }
+
+  /** Paste the clipboard into the focused pane (≙ Ctrl+Shift+V). Delegates to
+   *  `Pane.pasteFromClipboard()`; returns the number of lines pasted (0 when
+   *  there is no focused pane or the clipboard is empty). */
+  pasteIntoFocused(): Promise<number> {
+    const pane = this.paneFor(this.router.focusedSessionId);
+    if (!pane) return Promise.resolve(0);
+    return pane.pasteFromClipboard();
+  }
+
   /** Seed the very first leaf into an empty workstation (no focused pane yet). */
   private seedFirstPane(spawn: SpawnConfig, id: string = newSessionId()): string {
     this.layout = leaf(id);
@@ -531,6 +569,23 @@ export class Workstation {
   setFontFamily(family: string | null): void {
     this.fontFamily = family;
     for (const pane of this.panes.values()) pane.setFontFamily(family);
+  }
+
+  /** Fan out the WebGL renderer toggle to every live pane, live (false = DOM
+   *  renderer). Remembers the value so any NEW pane (adoptPane) is created
+   *  with it already applied — mirrors setFontFamily/fontSize exactly.
+   *  Persistence, if any, is the CALLER's job. */
+  setWebglEnabled(enabled: boolean): void {
+    this.webglEnabled = enabled;
+    for (const pane of this.panes.values()) pane.setWebglEnabled(enabled);
+  }
+
+  /** True once repeated GPU context losses have pinned the app to the DOM
+   *  renderer for the rest of the session, making `setWebglEnabled(true)` a
+   *  no-op. The toolbar reads this so it never shows a state the app will not
+   *  honour. */
+  get webglLatched(): boolean {
+    return isWebglLatched();
   }
 
   // MARK: - ToDo drop (pointer-drag from the sidebar)

@@ -88,6 +88,18 @@ export class CatalogStore {
     this.save();
   }
 
+  /** The persisted WebGL-rendering state. Defaults to ENABLED — an absent key
+   *  means "never touched the escape hatch", not "opted out". */
+  get gpuRendering(): boolean {
+    return this.catalog.gpu_rendering ?? true;
+  }
+
+  /** Set the WebGL-rendering state and persist. */
+  setGpuRendering(enabled: boolean): void {
+    this.catalog = { ...this.catalog, gpu_rendering: enabled };
+    this.save();
+  }
+
   /** Add a project, select it, and persist. */
   createProject(project: Project): void {
     this.catalog = addProject(this.catalog, project);

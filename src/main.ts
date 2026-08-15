@@ -10,6 +10,7 @@ import { CatalogStore, reconcileArrangementIntoProject } from "./ui/catalogStore
 import { clipboardWriteText } from "./ipc";
 import { FilePanel, type FileContext } from "./filepanel/filePanel";
 import { StatusBar } from "./ui/statusBar";
+import { createRepaintScheduler } from "./ui/repaint";
 
 // Bootstrap the workstation UI shell (plan W9). The 3-region layout (LEFT
 // sidebar | CENTER toolbar+tiling | RIGHT file-panel placeholder) renders from
@@ -181,6 +182,45 @@ async function boot(): Promise<void> {
   const filePanel = new FilePanel(filePanelEl, { router, resolveContext });
   void filePanel; // retained by the focus subscription; no further calls needed
 
+  // ── Shell-geometry repaint ────────────────────────────────────────────────
+  // Every change to the shell's column geometry (sidebar collapse/expand, the
+  // end of a resizer drag, the file-panel toggle) resizes every pane's xterm
+  // canvas at once. Two things must then happen, in this order and one frame
+  // AFTER the new geometry is committed:
+  //   1. relayout() — re-fits every pane and rebuilds each glyph atlas
+  //      (workstation.ts → pane.refit() → repaintAfterFit()). Already public;
+  //      the ResizeObserver added on 2026-07-28 also calls it, so this is belt
+  //      and braces rather than the sole trigger.
+  //   2. a document-level compositor nudge — a one-frame identity transform on
+  //      #shell. This is the part the ResizeObserver CANNOT do: the reported
+  //      Windows symptom is the WHOLE window going black (toolbar and status bar
+  //      included), which no amount of correct per-pane geometry explains. That
+  //      is a WebView2 compositing failure, and forcing the document surface to
+  //      re-composite is the cheapest available counter-measure.
+  // The scheduler itself is pure and unit-tested (`src/ui/repaint.ts`): it
+  // coalesces a drag's per-frame burst into one repaint per double-frame window
+  // while still guaranteeing a final repaint against the settled geometry.
+  // NOTE (honesty): step 2 is a HYPOTHESIS-driven mitigation. It cannot be
+  // proven from macOS/Chromium, where this class of context loss does not occur.
+  const scheduleShellRepaint = createRepaintScheduler(
+    () => {
+      workstation.relayout();
+      // Identity transform: no visual movement, but it dirties #shell's layer
+      // and forces the compositor to produce a fresh frame for the whole
+      // surface. Cleared on the next frame so nothing is left promoted (#shell
+      // is already the containing block for its absolutely-positioned children,
+      // so this never changes anyone's layout).
+      shellEl.style.transform = "translateZ(0)";
+      window.requestAnimationFrame(() => {
+        shellEl.style.transform = "";
+      });
+    },
+    {
+      requestAnimationFrame: (cb) => window.requestAnimationFrame(cb),
+      now: () => performance.now(),
+    },
+  );
+
   // A toolbar toggle to show/hide the right panel (hidden by default). Flipping
   // the `<aside hidden>` attribute never touches the center tiling, so panes keep
   // their identity (no reconnect) — only the grid's third column collapses.
@@ -196,15 +236,68 @@ async function boot(): Promise<void> {
   toggle.addEventListener("click", () => {
     filePanelEl.hidden = !filePanelEl.hidden;
     syncToggle();
+    scheduleShellRepaint.schedule();
   });
   syncToggle();
   toolbarEl.append(toggle);
 
+  // ── GPU rendering escape hatch ────────────────────────────────────────────
+  // A user-flippable switch between the WebGL renderer (default) and xterm's DOM
+  // renderer. It exists because the two GPU-side suspects in this codebase — the
+  // Windows blackout above, and Hangul columns drifting at 125%/150% DPI where
+  // the cell width is fractional — can be CONFIRMED OR RULED OUT in five seconds
+  // by flipping it, with no new build and no round-trip to a developer. If the
+  // symptom survives with GPU off, the cause is not the GPU path.
+  // Built inline here, following the "Files" toggle and font select above, so
+  // `src/ui/toolbar.ts` (the shared command surface) stays untouched.
+  const gpuToggle = document.createElement("button");
+  gpuToggle.type = "button";
+  gpuToggle.className = "toolbar-button gpu-toggle";
+  gpuToggle.textContent = "GPU";
+  const syncGpuToggle = (): void => {
+    const on = store.gpuRendering;
+    // Reflect the app-wide LATCH, not just the stored preference. After repeated
+    // context losses the app pins itself to the DOM renderer for the rest of the
+    // session, and `setWebglEnabled(true)` becomes a no-op. A button that still
+    // turned blue and claimed "rendering ON" would be lying at the exact moment
+    // the user is testing whether the GPU is the cause — they would flip it, see
+    // no change, and conclude the GPU is innocent.
+    const latched = workstation.webglLatched;
+    gpuToggle.disabled = latched;
+    gpuToggle.classList.toggle("active", on && !latched);
+    gpuToggle.setAttribute("aria-pressed", String(on && !latched));
+    gpuToggle.title = latched
+      ? "GPU rendering disabled for this session after repeated context losses — restart to retry"
+      : on
+        ? "WebGL terminal rendering ON — click to fall back to the DOM renderer"
+        : "WebGL terminal rendering OFF (DOM renderer) — click to re-enable " +
+          "(re-enabling rebuilds each terminal; a plain shell pane loses its scrollback)";
+  };
+  gpuToggle.addEventListener("click", () => {
+    const next = !store.gpuRendering;
+    store.setGpuRendering(next);
+    syncGpuToggle();
+    workstation.setWebglEnabled(next);
+  });
+  syncGpuToggle();
+  toolbarEl.append(gpuToggle);
+
   // A shell-level toggle to collapse/expand the LEFT sidebar. Setting the
-  // --sidebar-width custom property drives the #shell grid column (styles.css),
-  // while `hidden` drops the aside from layout/hit-testing; the toggle button's
-  // own label mirrors the current state. Persisted via the CatalogStore so the
-  // choice survives a reload, mirroring the terminalFont get/set pattern.
+  // --sidebar-width custom property drives the #shell grid column (styles.css);
+  // the toggle button's own label mirrors the current state. Persisted via the
+  // CatalogStore so the choice survives a reload, mirroring the terminalFont
+  // get/set pattern.
+  //
+  // COLLAPSE IS WIDTH-ZERO, NOT `hidden`/`display:none` (changed 2026-08-15).
+  // The aside now keeps its box, its grid slot, and its compositing layer, and
+  // merely shrinks to an invisible, un-hittable 0px column (`.collapsed`,
+  // styles.css). `hidden` was the third distinct bug in this one toggle: it
+  // dropped the FIRST grid child out of auto-placement (fixed 2026-08-03 by
+  // pinning grid-column, which is still there as an independent second layer),
+  // and it tears a region's box down and rebuilds it — the leading suspect for
+  // the whole WebView2 window, toolbar and status bar included, going black.
+  // aria-hidden carries the semantics that `hidden` used to.
+  //
   // Tracks the user's chosen expanded width across a collapse/expand cycle
   // (dragging the resizer updates this so re-expanding doesn't snap back to
   // the 280px default). Not persisted across restarts, mirroring the file
@@ -212,17 +305,70 @@ async function boot(): Promise<void> {
   let expandedSidebarWidth = 280;
   const applySidebarCollapsed = (collapsed: boolean): void => {
     shellEl.style.setProperty("--sidebar-width", collapsed ? "0px" : `${expandedSidebarWidth}px`);
-    sidebarEl.hidden = collapsed;
-    sidebarResizer.hidden = collapsed;
+    sidebarEl.classList.toggle("collapsed", collapsed);
+    sidebarEl.setAttribute("aria-hidden", String(collapsed));
+    // The drag handle stays in the DOM but goes inert (pointer-events:none) —
+    // same no-teardown rule as the aside itself.
+    sidebarResizer.classList.toggle("collapsed", collapsed);
     sidebarToggle.textContent = collapsed ? "›" : "‹";
     sidebarToggle.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+    scheduleShellRepaint.schedule();
+  };
+  // The one path both the user's click and the debug stress loop below go
+  // through, so what the repro exercises is exactly what the user does.
+  const setSidebarCollapsed = (collapsed: boolean): void => {
+    store.setSidebarCollapsed(collapsed);
+    applySidebarCollapsed(collapsed);
   };
   applySidebarCollapsed(store.sidebarCollapsed);
   sidebarToggle.addEventListener("click", () => {
-    const next = !store.sidebarCollapsed;
-    store.setSidebarCollapsed(next);
-    applySidebarCollapsed(next);
+    setSidebarCollapsed(!store.sidebarCollapsed);
   });
+
+  // ── Debug: deterministic blackout repro ───────────────────────────────────
+  // The Windows blackout is intermittent, which is why two previous fixes were
+  // declared done without ever being disproven. This drives the exact user path
+  // 20 times, one frame apart, so the user can PROVOKE it on demand and then hit
+  // the ⇅ status-bar segment to capture the diagnostic dump — instead of waiting
+  // for it to happen while holding a phone camera.
+  // Opt-in only (`?debug` in the URL, or `localStorage["mvp:debug"] = "1"` which
+  // survives the Tauri window having no address bar), so it is never UI clutter.
+  let debugMode = new URLSearchParams(window.location.search).has("debug");
+  if (!debugMode) {
+    // localStorage throws outright under some embedded/privacy configurations.
+    try {
+      debugMode = window.localStorage.getItem("mvp:debug") === "1";
+    } catch {
+      debugMode = false;
+    }
+  }
+  if (debugMode) {
+    const stress = document.createElement("button");
+    stress.type = "button";
+    stress.className = "toolbar-button";
+    stress.textContent = "collapse×20";
+    stress.title =
+      "Debug: collapse/expand the sidebar 20 times, one frame apart. If the window goes black, click ⇅ to copy diagnostics.";
+    let running = false;
+    stress.addEventListener("click", () => {
+      if (running) return; // a second click must not interleave two loops
+      running = true;
+      let left = 20;
+      const step = (): void => {
+        if (left === 0) {
+          stress.textContent = "collapse×20";
+          running = false;
+          return;
+        }
+        left -= 1;
+        stress.textContent = `collapse×${left}`;
+        setSidebarCollapsed(!store.sidebarCollapsed);
+        window.requestAnimationFrame(step);
+      };
+      step();
+    });
+    toolbarEl.append(stress);
+  }
 
   // Drag-to-resize the sidebar, mirroring FilePanel.installResizer's pointer
   // wiring. The sidebar is the LEFT-most column (not the right-most like the
@@ -242,6 +388,10 @@ async function boot(): Promise<void> {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onEnd);
       window.removeEventListener("pointercancel", onEnd);
+      // One repaint against the width the drag actually settled on. The
+      // scheduler guarantees this final run even though the drag coalesced
+      // everything before it.
+      scheduleShellRepaint.schedule();
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onEnd);
@@ -304,13 +454,21 @@ async function boot(): Promise<void> {
   });
   toolbarEl.append(fontSelect);
 
+  // The persisted GPU-rendering choice must be applied BEFORE mount, unlike the
+  // font below. mount() constructs a Pane per restored leaf, and the renderer is
+  // chosen at construction — setting it afterwards would make every pane acquire
+  // a WebGL context and destroy it a moment later, on every launch. For a user
+  // who turned GPU rendering off *because* the window blanks, that churn is the
+  // one thing the setting exists to avoid.
+  workstation.setWebglEnabled(store.gpuRendering);
+
   // Mount adopts a pane per leaf, renders the tiling, focuses the restored pane
   // (or the sole pane on a fresh launch), and seeds the launch project's active
   // arrangement (F1) so the first project switch correctly persists project[0].
   workstation.mount(project.id, focusedId, fontSize);
 
-  // Restore the persisted terminal font AFTER mount so it reaches the panes the
-  // mount just adopted (and every later pane via the workstation's override).
+  // The font, by contrast, is applied AFTER mount: it only re-measures and
+  // repaints, so reaching the panes mount just adopted is enough.
   if (savedFont) workstation.setFontFamily(savedFont);
 
   // Populate status bar with the launch project's initial state (mount() does
@@ -342,6 +500,11 @@ async function boot(): Promise<void> {
   const fmtBytes = (n: number): string =>
     n < 1024 ? String(n) : n < 1048576 ? `${(n / 1024).toFixed(1)}k` : `${(n / 1048576).toFixed(1)}M`;
   setInterval(() => {
+    // The WebGL latch can fire at any moment (a context loss, not a user action),
+    // so the GPU toggle is re-synced on this same tick rather than only on click.
+    // Without it the button keeps claiming "rendering ON" after the app has
+    // already pinned itself to the DOM renderer.
+    syncGpuToggle();
     const pane = workstation.paneFor(focusedPaneId);
     if (!pane) {
       statusBar.update({ io: null });

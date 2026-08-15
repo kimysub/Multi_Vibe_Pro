@@ -161,8 +161,26 @@ body {
   color: #fff;
 }
 
-#sidebar[hidden] {
-  display: none;
+/* Collapsed sidebar — WIDTH-ZERO, NOT `display:none`.
+   The aside stays IN the grid (and in the compositor) and merely shrinks to a
+   0px, invisible, un-hittable box; --sidebar-width on #shell drives the track
+   to 0px in lockstep (main.ts). Two reasons it is not `display:none` anymore:
+     1. layout — a `display:none` grid child drops out of auto-placement and
+        shifts its siblings a column (the 2026-08-03 bug);
+     2. compositing — on Windows WebView2, tearing a grid region's box down and
+        rebuilding it invalidates its compositing layer, which is the leading
+        suspect for the whole window (toolbar + status bar included) going black.
+   The explicit `grid-column` pins above are KEPT as a second, independent layer
+   of defence: they fix (1) structurally even if some future code path brings
+   `display:none` back, and #file-panel still uses `[hidden]`/display:none. */
+#sidebar.collapsed {
+  width: 0;
+  min-width: 0;
+  padding: 0;
+  border-right: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* Chevron grab-handle pinned to the live sidebar/terminal boundary (tracks
@@ -214,6 +232,16 @@ body {
 
 .sidebar-resizer:hover {
   background-color: rgba(59, 130, 246, 0.4);
+}
+
+/* Collapsed: the handle must not be grabbable (there is no width left to drag
+   from). `pointer-events:none` — not `hidden`/`display:none` — for the same
+   compositor reason as #sidebar.collapsed above: nothing in the shell tears its
+   box down on a collapse anymore. It also suppresses the :hover highlight, so
+   the handle is invisible as well as inert. */
+.sidebar-resizer.collapsed {
+  pointer-events: none;
+  width: 0;
 }
 
 .empty-hint {
@@ -1142,7 +1170,8 @@ body.divider-dragging-vertical * {
 }
 
 /* The toolbar toggle reuses .toolbar-button; .active marks the open state. */
-.file-panel-toggle.active {
+.file-panel-toggle.active,
+.gpu-toggle.active {
   background-color: #3b82f6;
   border-color: #3b82f6;
   color: #fff;

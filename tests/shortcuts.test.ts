@@ -84,3 +84,68 @@ test("plain keys and unmodified arrows fall through to null", () => {
   // Ctrl+Alt+Arrow is a chord, but Ctrl-only Arrow is not (word-nav in shells).
   assert.equal(resolveChord(ev({ key: "ArrowLeft", ctrlKey: true })), null);
 });
+
+test("Ctrl+Shift+C / Ctrl+Shift+V resolve to copy/paste", () => {
+  assert.equal(
+    resolveChord(ev({ key: "c", ctrlKey: true, shiftKey: true })),
+    "copy-selection",
+  );
+  assert.equal(
+    resolveChord(ev({ key: "v", ctrlKey: true, shiftKey: true })),
+    "paste-clipboard",
+  );
+  // Cmd+Shift+C/V too — the existing ctrl||meta interchangeability rule.
+  assert.equal(
+    resolveChord(ev({ key: "c", metaKey: true, shiftKey: true })),
+    "copy-selection",
+  );
+  assert.equal(
+    resolveChord(ev({ key: "v", metaKey: true, shiftKey: true })),
+    "paste-clipboard",
+  );
+});
+
+test("bare Ctrl+C / Ctrl+V stay null — SIGINT and 0x16 must reach the PTY", () => {
+  assert.equal(resolveChord(ev({ key: "c", ctrlKey: true })), null);
+  assert.equal(resolveChord(ev({ key: "v", ctrlKey: true })), null);
+  // Shift is the ONLY thing that distinguishes them — Alt held is still not
+  // the copy/paste chord (it also does not collide with anything else).
+  assert.equal(resolveChord(ev({ key: "c", ctrlKey: true, altKey: true })), null);
+});
+
+test("copy/paste chords do not collide with reserved control codes or cycle-prev", () => {
+  assert.equal(findReservedCollisions().length, 0);
+  assert.doesNotThrow(() => assertNoReservedCollisions());
+  // cycle-prev is Ctrl+Shift+Tab — a different key, but exercise both to
+  // pin the shift-matching is exact and the two chord sets don't bleed.
+  assert.equal(resolveChord(ev({ key: "Tab", ctrlKey: true, shiftKey: true })), "cycle-prev");
+  assert.equal(resolveChord(ev({ key: "c", ctrlKey: true, shiftKey: true })), "copy-selection");
+});
+
+test("IME composition guard: isComposing or keyCode 229 always resolves to null", () => {
+  // Every documented chord — composing must beat all of them, not just some.
+  const composingCases: Array<Partial<KeyboardEvent>> = [
+    { key: "ArrowLeft", ctrlKey: true, altKey: true, isComposing: true },
+    { key: "Tab", ctrlKey: true, isComposing: true },
+    { key: "Tab", ctrlKey: true, shiftKey: true, isComposing: true },
+    { key: "d", ctrlKey: true, altKey: true, isComposing: true },
+    { key: "s", ctrlKey: true, altKey: true, isComposing: true },
+    { key: "z", ctrlKey: true, altKey: true, isComposing: true },
+    { key: "w", ctrlKey: true, altKey: true, isComposing: true },
+    { key: "=", ctrlKey: true, isComposing: true },
+    { key: "-", ctrlKey: true, isComposing: true },
+    { key: "0", ctrlKey: true, isComposing: true },
+    { key: "c", ctrlKey: true, shiftKey: true, isComposing: true },
+    { key: "v", ctrlKey: true, shiftKey: true, isComposing: true },
+  ];
+  for (const props of composingCases) {
+    assert.equal(resolveChord(ev(props)), null, `isComposing must suppress ${JSON.stringify(props)}`);
+  }
+  // Legacy keyCode 229 (Windows WebView2) without isComposing set.
+  assert.equal(
+    resolveChord(ev({ key: "c", ctrlKey: true, shiftKey: true, keyCode: 229 })),
+    null,
+  );
+  // Sanity: the same event WITHOUT the IME flag resolves normally.
+  assert.equal(resolveChord(ev({ key: "c", ctrlKey: true, shiftKey: true })), "copy-selection");
+});

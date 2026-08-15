@@ -20,6 +20,11 @@ pub struct Catalog {
     /// frontend's default expanded state.
     #[serde(default)]
     pub sidebar_collapsed: Option<bool>,
+    /// App-wide (not per-project) WebGL terminal rendering. None/absent = the
+    /// frontend's default ENABLED state; `Some(false)` is the user's escape
+    /// hatch to the DOM renderer when the GPU path misbehaves.
+    #[serde(default)]
+    pub gpu_rendering: Option<bool>,
 }
 
 impl Catalog {
@@ -92,6 +97,28 @@ mod tests {
         let legacy: Catalog =
             serde_json::from_str(r#"{"projects":[]}"#).expect("deserialize legacy catalog");
         assert_eq!(legacy.sidebar_collapsed, None);
+    }
+
+    /// `gpu_rendering` (frontend field name) round-trips in BOTH positions, and
+    /// a catalog written BEFORE the field existed still loads. The absent case
+    /// matters more than usual here: absent must stay `None` so the frontend can
+    /// read it as ENABLED — if it ever defaulted to `Some(false)`, every existing
+    /// user's catalog would silently downgrade them to the DOM renderer.
+    #[test]
+    fn gpu_rendering_round_trips_and_defaults() {
+        let off: Catalog = serde_json::from_str(r#"{"projects":[],"gpu_rendering":false}"#)
+            .expect("deserialize with gpu_rendering=false");
+        assert_eq!(off.gpu_rendering, Some(false));
+        let json = serde_json::to_string(&off).expect("serialize");
+        assert!(json.contains(r#""gpu_rendering":false"#));
+
+        let on: Catalog = serde_json::from_str(r#"{"projects":[],"gpu_rendering":true}"#)
+            .expect("deserialize with gpu_rendering=true");
+        assert_eq!(on.gpu_rendering, Some(true));
+
+        let legacy: Catalog =
+            serde_json::from_str(r#"{"projects":[]}"#).expect("deserialize legacy catalog");
+        assert_eq!(legacy.gpu_rendering, None);
     }
 
     /// The SHARED IPC CONTRACT: a JSON catalog with the exact frontend field names

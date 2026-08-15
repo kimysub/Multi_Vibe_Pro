@@ -18,6 +18,17 @@
 //   close (confirm)            Ctrl+Alt+W
 //   font increase / decrease   Ctrl+= / Ctrl+-     (clamp 8..28)
 //   font reset                 Ctrl+0
+//   copy selection              Ctrl+Shift+C       (Windows terminal convention;
+//                                                    bare Ctrl+C stays SIGINT)
+//   paste clipboard             Ctrl+Shift+V       (bare Ctrl+V stays 0x16)
+//
+// IME COMPOSITION GUARD: `resolveChord` returns `null` for any event with
+// `isComposing === true` or the legacy `keyCode === 229` ("IME processing" —
+// still emitted by Windows WebView2), before even checking the chord table.
+// Without this, a chord matching mid-composition would preventDefault() and
+// abort a Hangul/CJK composition in progress. The guard lives in
+// `resolveChord` itself (not just the installed handler) so it is
+// unit-testable without a DOM/IME.
 
 export type ChordAction =
   | "focus-left"
@@ -32,7 +43,9 @@ export type ChordAction =
   | "close-pane"
   | "font-increase"
   | "font-decrease"
-  | "font-reset";
+  | "font-reset"
+  | "copy-selection"
+  | "paste-clipboard";
 
 /**
  * A parsed chord descriptor. `key` is the `KeyboardEvent.key` value (or for
@@ -78,6 +91,11 @@ export const CHORDS: ReadonlyArray<Chord> = [
   { action: "font-increase", key: "=", ctrl: true, alt: false, shift: false, meta: false },
   { action: "font-decrease", key: "-", ctrl: true, alt: false, shift: false, meta: false },
   { action: "font-reset", key: "0", ctrl: true, alt: false, shift: false, meta: false },
+  // Copy/paste: Shift is REQUIRED so bare Ctrl+C/Ctrl+V (SIGINT / 0x16) are
+  // untouched and keep reaching the PTY — `matches()` is exact on `shift`, so
+  // these two can never accidentally swallow the bare combos.
+  { action: "copy-selection", key: "c", ctrl: true, alt: false, shift: true, meta: false },
+  { action: "paste-clipboard", key: "v", ctrl: true, alt: false, shift: true, meta: false },
 ];
 
 const isLetterOrChar = (k: string): boolean => k.length === 1;
@@ -124,14 +142,30 @@ function matches(event: KeyboardEvent, chord: Chord): boolean {
 }
 
 /**
+ * True while an IME composition is in flight for this event. Checks both the
+ * standard `isComposing` flag and the legacy `keyCode === 229` ("IME
+ * processing") that Windows WebView2 still emits — some composition-internal
+ * keydowns carry 229 without `isComposing` being set, depending on IME/OS
+ * version, so both are checked for the guarantee to actually hold on Windows.
+ */
+function isComposingEvent(event: KeyboardEvent): boolean {
+  return event.isComposing === true || event.keyCode === 229;
+}
+
+/**
  * Resolve a keyboard event to a chord action, or `null` when no chord matches.
  * `null` means "let it through to the terminal" — including every reserved
  * control code, since none of them are in `CHORDS`.
+ *
+ * IME GUARD: always `null` while a composition is in flight (see
+ * `isComposingEvent`), so a chord can never abort a Hangul/CJK composition by
+ * preventDefault()-ing a composition-internal keydown.
  */
 export function resolveChord(
   event: KeyboardEvent,
   chords: ReadonlyArray<Chord> = CHORDS,
 ): ChordAction | null {
+  if (isComposingEvent(event)) return null;
   for (const chord of chords) {
     if (matches(event, chord)) return chord.action;
   }
@@ -151,6 +185,11 @@ export function installShortcuts(
 ): () => void {
   const handler = (ev: Event): void => {
     const event = ev as KeyboardEvent;
+    // Belt-and-suspenders: bail before ever touching the chord table while an
+    // IME composition is in flight (resolveChord also guards this — see
+    // isComposingEvent — but checking here too keeps the composition path
+    // from depending on that internal detail).
+    if (event.isComposing === true || event.keyCode === 229) return;
     const action = resolveChord(event);
     if (action === null) return; // not ours — let the terminal have it
     event.preventDefault();

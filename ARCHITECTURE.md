@@ -77,13 +77,36 @@ boundary).
   `CreatePseudoConsole` teardown/EOF race; one API for ConPTY + forkpty.
 - **xterm.js owns IME** — the browser composition path handles Hangul/CJK, which
   removes the Mac app's hardest-won `composeForWire` layer (validate on real
-  hardware in W8 regardless).
+  hardware in W8 regardless). Two things now defend that path (2026-08-15): the
+  global shortcut handler ignores any key with `isComposing` / `keyCode === 229`
+  (it could otherwise `preventDefault()` mid-syllable and abort the composition),
+  and a terminal REBUILD is postponed while a composition is in flight, since a
+  rebuild disposes `term.textarea` where the uncommitted syllable lives. That
+  deferral is BOUNDED (`src/term/rebuildDefer.ts`): an IME can abandon a
+  composition without emitting `compositionend`, and an unbounded wait would
+  postpone parser-wedge recovery forever — leaving a frozen pane that cannot even
+  ask the user for a diagnostic dump. A per-pane IME/keyboard/data trace ring
+  (`src/term/imeTrace.ts`) records emission ORDER into the ⇅ dump, because the
+  leading open hypothesis for lost/duplicated syllables is a write-ordering race
+  below xterm, not an IME defect (see TODO P0).
 - **Fonts are bundled + atlas hygiene** — D2Coding (regular/bold, OFL) ships in
   `public/fonts/` via `@font-face`; `main.ts` gates the first terminal on the
   faces loading (2s-capped race) so xterm never measures cells against a fallback
   family, and each pane watches `devicePixelRatio` (re-armed `matchMedia`
   listener) to rebuild the WebGL glyph atlas after a display/zoom change — the
-  three glyph-smudge vectors closed in one pass (2026-07-10). Users can override
+  three glyph-smudge vectors closed in one pass (2026-07-10).
+  **Renderer policy (2026-08-15):** WebGL is the default, but a GPU context loss in
+  ANY pane drops EVERY pane to the DOM renderer (a module-level listener registry in
+  `pane.ts`), and after 2 loss CASCADES the app pins itself to the DOM renderer for
+  the rest of the session — re-acquiring just re-loses it (VS Code precedent).
+  Cascades are counted, not panes: one GPU-process death fires an event in every
+  pane within a few frames. A user-facing GPU toggle (persisted as
+  `catalog.gpu_rendering`) exists as a FIELD DIAGNOSTIC, not a preference — it is the
+  cleanest way to tell a GPU-compositing failure apart from a layout one on the
+  user's own machine, so it must reach panes whose session has ended (still mounted,
+  still painting) and the toolbar must reflect the latch rather than offer a switch
+  the app will ignore. The renderer choice is a Pane CONSTRUCTION option: applying it
+  after construction would acquire and destroy a GPU context per pane on every launch. Users can override
   the family via the toolbar font picker: the choice is PREPENDED to the default
   stack (fallbacks intact), applied live to every pane, and persisted app-wide as
   `catalog.terminal_font` (2026-07-13).
@@ -104,7 +127,16 @@ boundary).
 - **Terminal selection & clipboard is a PuTTY-style model** — left-drag selects
   and copies (copy-on-select, `src/term/selectionCopy.ts` wired on a container
   `mouseup`; the highlight is kept, not cleared), right-click pastes (or copies +
-  clears when there is a selection, `src/term/contextMenu.ts`). The crux for
+  clears when there is a selection, `src/term/contextMenu.ts`). Both gestures are
+  guarded so they cannot misfire (2026-08-15): copy-on-select requires ≥4px of
+  travel, because a click xterm read as a 1-2px drag used to overwrite the
+  clipboard silently and the next right-click pasted that; and the copy-vs-paste
+  decision reads a `hasSelection()` SNAPSHOT taken at button-2 `mousedown`, since
+  under tmux `set -g mouse on` the right-press itself could create a selection and
+  flip an intended paste into a copy. A capture-phase handler stops xterm's
+  SelectionService from ever seeing the right button. Keyboard equivalents are
+  `Ctrl+Shift+C` / `Ctrl+Shift+V` (`src/shortcuts.ts`); bare `Ctrl+C`/`Ctrl+V` are
+  deliberately NOT bound so they still reach the PTY as SIGINT / 0x16. The crux for
   ssh+tmux is `macOptionClickForcesSelection: true` (`src/term/terminalOptions.ts`,
   the pure options builder used by `pane.ts buildTerminal()`): xterm reports a bare
   drag to the app when tmux/vim has mouse tracking on — clearing the nascent
@@ -112,6 +144,19 @@ boundary).
   rule is `isMac ? (altKey && macOptionClickForcesSelection) : shiftKey`; with the
   flag off (the default) NO modifier can force a selection over tmux mouse mode on
   macOS. With it on: **macOS ⌥(Option)+drag, Windows/Linux Shift+drag** (2026-07-22).
+- **The left sidebar collapses to width ZERO, never `display:none`** (2026-08-15)
+  — `#sidebar` keeps a `.collapsed` class (`width:0; overflow:hidden;
+  visibility:hidden; pointer-events:none`) so it never leaves layout. `display:none`
+  on a grid child re-numbers CSS Grid auto-placement (the 2026-08-03 bug, whose
+  explicit `grid-column: 1/2/3` pins are KEPT because `#file-panel` still uses
+  `[hidden]`), and it also tears down a compositing layer — the suspected trigger for
+  the whole-window blackout on WebView2. Any shell-geometry change (collapse, resizer
+  drag end, file-panel toggle) additionally schedules a debounced global repaint
+  (`src/ui/repaint.ts`): `workstation.relayout()` — which re-fits every pane and
+  rebuilds each glyph atlas — plus a one-frame compositor nudge on `#shell`. Pane
+  geometry maintenance (`refit`, the ResizeObserver) is gated on a pane being
+  DISPOSED, not on its session being closed: a disconnected pane is still on screen
+  and must still track its container, or the shell background shows through.
 - **Tauri `Channel`, not events** — events are JSON-only and not built for
   throughput; one `Channel` per pane carries coalesced byte batches.
 - **Output coalescing + (W0) flow control** — WebView2 binary IPC is the slow

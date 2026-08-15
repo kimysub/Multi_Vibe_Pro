@@ -20,6 +20,10 @@ import { isTauriAvailable, clipboardWriteText, clipboardReadText } from "../ipc"
 import { insertTextForTodo } from "../ui/todoDrag";
 import { handleRightClick } from "./contextMenu";
 import { handleSelectionCopy } from "./selectionCopy";
+import { ImeTrace } from "./imeTrace";
+import { normalizePaste, countPasteLines } from "./paste";
+import { shouldDetachWebgl } from "./webglPolicy";
+import { shouldDeferRebuild } from "./rebuildDefer";
 import { buildTerminalOptions } from "./terminalOptions";
 import { DECRQM_ANSI, DECRQM_DEC, decrqmMode, decrqmReply } from "./decrqm";
 import { reapParamsFor } from "./persistence";
@@ -102,6 +106,8 @@ const OUT_RING_CAP = 16 * 1024;
  *  poison sequence — e.g. a full-screen redraw — would otherwise loop). */
 const RESURRECT_MAX = 3;
 const RESURRECT_WINDOW_MS = 30_000;
+// The IME-deferral bound (COMPOSITION_DEFER_MAX_MS) and its policy live in
+// `rebuildDefer.ts`, where they are pure and unit-tested.
 /** A wedged parser throws an uncaught error; instead of waiting for the ~2s
  *  poll to notice, re-check panes this soon AFTER any uncaught error, collapsing
  *  recovery latency from ~4s (the user-visible "delay then flash") to ~this. */
@@ -122,6 +128,13 @@ function base64ToBytes(b64: string): Uint8Array {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+/** Construction-time options. `webglEnabled` must be passed here rather than
+ *  applied afterwards — see the constructor for why a post-hoc toggle causes GPU
+ *  context churn on every launch and split. */
+export interface PaneOptions {
+  webglEnabled?: boolean;
 }
 
 /** Callbacks the layout supplies so a pane can report focus + lifecycle. */
@@ -155,6 +168,19 @@ export class Pane {
   private backendId: number | null = null;
   private fontSize: number = FONT_DEFAULT;
   private closed = false;
+  /** The pane object was torn down (`dispose`) — the xterm Terminal is gone.
+   *
+   *  SEPARATE from `closed` on purpose. `dispose()` sets both (it deliberately
+   *  unifies the inactive flag so every deferred refit/recover path no-ops), so
+   *  `closed` alone conflates "the ssh session ended but the pane is still on
+   *  screen showing scrollback" with "the pane no longer exists". Every existing
+   *  consumer keeps reading `closed` and keeps its current behavior; this flag is
+   *  read where those two states must be told apart: `detachWebgl` (a renderer
+   *  swap must reach a disconnected pane that is still on screen, but never a
+   *  disposed terminal), `recoverFromWebglLoss` (a disconnected pane must still
+   *  escalate a context loss), and `refit()` + the ResizeObserver (a pane still
+   *  on screen must still track its container's geometry). */
+  private disposed = false;
   private reconnectBanner: HTMLElement | null = null;
   /** ToDos dropped into this session, pinned to the pane top (id → text, in drop
    *  order). Persistent — a pin stays until the ToDo is completed/deleted in the
@@ -166,8 +192,25 @@ export class Pane {
    *  or if WebGL was unavailable at startup). Used to guard `clearTextureAtlas`. */
   private webgl: WebglAddon | null = null;
   private webglLost = false;
+  /** User/app preference for GPU rendering (`setWebglEnabled`). Independent of
+   *  `webglLost`: a loss forces the DOM renderer regardless of this flag, and
+   *  the app-wide latch (`webglPermanentlyDisabled`) outranks both. */
+  private webglEnabled = true;
+  /** Per-pane IME/keyboard/data trace. Declared HERE (not in `buildTerminal`)
+   *  so it SURVIVES a resurrection — the whole point is to show that a
+   *  resurrection happened mid-composition, which a per-terminal ring would
+   *  erase at exactly the moment of interest. */
+  private readonly imeTrace = new ImeTrace();
+  /** A terminal rebuild requested while an IME composition was in flight,
+   *  deferred until `compositionend` (see `resurrectTerminal`). Only the LATEST
+   *  request is kept: a watchdog that still sees a wedge will just re-request.
+   *  `counted` records which entry point asked, so the deferred run keeps the
+   *  same rate-limiting semantics it would have had if it ran immediately. */
+  private pendingRebuild: { reason: string; counted: boolean; at: number } | null = null;
   /** Unsubscribe for the devicePixelRatio watcher (null after dispose). */
   private disposeDprWatch: (() => void) | null = null;
+  /** Unsubscribe for the window-level gesture-reset listeners (null after dispose). */
+  private disposeGestureWatch: (() => void) | null = null;
   /** Cumulative I/O counters — surfaced in the status bar for the focused pane
    *  so "input dead" vs "output dead" is OBSERVABLE in the running app (the
    *  ssh+vim freeze investigation needed exactly this discriminator). */
@@ -194,6 +237,26 @@ export class Pane {
   /** Set once the resurrection cap is hit, so we stop looping on a server that
    *  keeps re-sending a poison sequence. */
   private parserRecoveryGaveUp = false;
+  /** Mouse-gesture state for the copy/paste misfire fix (see the mousedown
+   *  listeners in the constructor). `leftDownAt` is the button-0 press origin
+   *  used to measure drag distance; `hadSelectionAtPress` is the button-2
+   *  snapshot that decides copy-vs-paste. */
+  private leftDownAt: { x: number; y: number } | null = null;
+  private hadSelectionAtPress = false;
+  /** The last string THIS pane put on the clipboard, so a repeated copy of the
+   *  same text skips the OS round-trip. Deliberately per-pane and not
+   *  invalidated when another app changes the clipboard — the cost of being
+   *  wrong is one skipped write of text the user already copied. */
+  private lastClipboardWrite: string | null = null;
+  /** App-wide WebGL-loss escalation hook (module-level registry below). Arrow
+   *  field = stable identity for add/delete, same pattern as
+   *  `checkWedgeAfterError`. Applies the SAME policy as the user toggle: a pane
+   *  whose session ended is still mounted and still painting, so skipping it
+   *  would leave exactly the dead-black canvas this cascade exists to repaint
+   *  (`shouldDetachWebgl`). */
+  private readonly dropToDomRenderer = (label: string): void => {
+    this.detachWebgl(label);
+  };
   /** Post-uncaught-error wedge check, registered in the global error ring so a
    *  parser throw triggers near-instant recovery instead of the ~2s poll. Arrow
    *  field = stable identity for add/delete. */
@@ -214,14 +277,25 @@ export class Pane {
     container: HTMLElement,
     spawn: SpawnConfig,
     callbacks: PaneCallbacks,
+    opts: PaneOptions = {},
   ) {
     this.sessionId = sessionId;
     this.container = container;
     this.spawnConfig = spawn;
     this.onRequestFocus = callbacks.onRequestFocus;
+    // Set BEFORE buildTerminal: otherwise every pane attaches a WebGL context and
+    // a post-construction `setWebglEnabled(false)` immediately destroys it. A user
+    // who turned GPU rendering off BECAUSE the window blanks would then get one
+    // acquire+destroy cycle per restored pane on every launch and every split —
+    // exactly the GPU-context churn the escape hatch exists to avoid, during
+    // initial layout, which is itself a candidate trigger.
+    this.webglEnabled = opts.webglEnabled ?? true;
 
     installGlobalErrorCapture(); // captures the parser throw for the diagnostic dump
     errorWedgeChecks.add(this.checkWedgeAfterError); // fast recovery on the throw
+    // A GPU context loss in ANY pane blanks the shared WebView2 surface, so every
+    // pane has to leave WebGL — not just the one that noticed (see escalateWebglLoss).
+    webglLossListeners.add(this.dropToDomRenderer);
 
     this.lastParsedAt = Date.now();
     this.buildTerminal();
@@ -231,39 +305,106 @@ export class Pane {
     // (re-added by buildTerminal, since the textarea is recreated).
     container.addEventListener("mousedown", () => this.onRequestFocus(this.sessionId));
 
+    // CAPTURE-phase mousedown — the gesture snapshot, and the right-button gate.
+    //
+    // Right button: `preventDefault()` + `stopPropagation()` here means xterm's
+    // SelectionService NEVER sees the press, so a right-click can no longer
+    // create or extend a selection. Without this, tmux mouse mode (`set -g mouse
+    // on`, tmux/launcher.rs) let the press itself produce a selection, which
+    // flipped an intended PASTE into a COPY at contextmenu time. We snapshot
+    // `hasSelection()` BEFORE anything can perturb it and let the contextmenu
+    // handler decide from that snapshot alone.
+    //
+    // Stopping propagation also means the bubble-phase focus listener above
+    // never runs for the right button, so focus is requested explicitly here.
+    // The LEFT button path is untouched — it only records the press origin so
+    // `mouseup` can measure how far the pointer actually travelled.
+    container.addEventListener(
+      "mousedown",
+      (e) => {
+        if (e.button === 2) {
+          this.hadSelectionAtPress = this.term.hasSelection();
+          e.preventDefault();
+          e.stopPropagation();
+          this.onRequestFocus(this.sessionId);
+        } else if (e.button === 0) {
+          this.leftDownAt = { x: e.clientX, y: e.clientY };
+        }
+      },
+      { capture: true },
+    );
+
     // Right-click = PuTTY-style copy/paste (suppress the browser menu): a
     // selection copies + clears; no selection pastes at the cursor. Bound once
     // on the STABLE container and reads `this.term` late-bound, so it survives a
-    // terminal resurrection. (mousedown above already focuses the pane on the
-    // right-button press that precedes contextmenu.)
+    // terminal resurrection.
     container.addEventListener("contextmenu", (e) => {
       e.preventDefault();
+      // Consume the snapshot: a contextmenu with no preceding button-2 mousedown
+      // (the Windows/Linux Menu key) must not inherit a stale "had selection".
+      const hadSelectionAtPress = this.hadSelectionAtPress;
+      this.hadSelectionAtPress = false;
       // Fire-and-forget: swallow any rejection so a disposal race (a resurrection
       // during the `await clip.read()` window, leaving `this.term` disposed when
       // paste runs) can't surface as an unhandled rejection — which the global
       // error capture would otherwise log as spurious forensic noise.
-      void handleRightClick(this.term, {
-        write: clipboardWriteText,
-        read: clipboardReadText,
-      }).catch(() => {});
+      void handleRightClick(
+        this.term,
+        { write: (t) => this.writeClipboard(t), read: clipboardReadText },
+        { hadSelectionAtPress },
+      ).catch(() => {});
     });
 
-    // Copy-on-select (PuTTY-style): releasing a LEFT-button drag that left a
+    // Copy-on-select (PuTTY-style): releasing a LEFT-button DRAG that left a
     // selection copies it to the clipboard (the highlight is kept — no clear).
     // Combined with macOptionClickForcesSelection (terminalOptions.ts) this makes
     // ⌥Option+drag on macOS / Shift+drag on Windows a one-gesture copy even while
     // tmux has mouse tracking on. Bound once on the STABLE container, reads
     // `this.term` late-bound so it survives a resurrection; fire-and-forget with
     // the same rejection-swallow rationale as the contextmenu handler above.
+    //
+    // The travelled distance is what makes it a DRAG: a plain click that xterm
+    // read as a 1-2px drag used to overwrite the clipboard silently, which is
+    // what the next right-click then pasted (selectionCopy.ts SELECTION_DRAG_MIN_PX).
+    // A release with no recorded press (drag started outside this pane) reports
+    // 0px and is treated as a click — this pane never saw the gesture begin.
     container.addEventListener("mouseup", (e) => {
       if (e.button !== 0) return;
-      void handleSelectionCopy(this.term, { write: clipboardWriteText }).catch(() => {});
+      const down = this.leftDownAt;
+      this.leftDownAt = null;
+      const movedPx = down ? Math.hypot(e.clientX - down.x, e.clientY - down.y) : 0;
+      void handleSelectionCopy(this.term, { write: (t) => this.writeClipboard(t) }, { movedPx })
+        .catch(() => {});
     });
+
+    // Clear BOTH gesture snapshots on a window-level release, because the
+    // container's own `mouseup` never fires when the release lands outside this
+    // pane (a sibling pane, the sidebar, off-window). Without this:
+    //   * a stale `leftDownAt` from a drag that ended elsewhere makes a LATER
+    //     plain click measure hundreds of pixels of travel, pass the drag
+    //     threshold, and overwrite the clipboard — bug B again, just narrower;
+    //   * a stale `hadSelectionAtPress` from a right-press that never produced a
+    //     contextmenu makes the NEXT contextmenu (e.g. the Menu key) copy when it
+    //     should paste.
+    // Registered on `window` in the BUBBLE phase so the container's own handlers,
+    // which need the values, always run first.
+    const clearGesture = (): void => {
+      this.leftDownAt = null;
+      this.hadSelectionAtPress = false;
+    };
+    window.addEventListener("mouseup", clearGesture);
+    window.addEventListener("pointercancel", clearGesture);
+    this.disposeGestureWatch = () => {
+      window.removeEventListener("mouseup", clearGesture);
+      window.removeEventListener("pointercancel", clearGesture);
+    };
 
     // Keep the PTY size in lockstep with the container (drives window_change).
     // References `this.fit` late-bound, so it follows a resurrected terminal.
+    // `disposed`, not `closed` — same reasoning as `refit()`: a pane whose
+    // session ended is still on screen and must still track its container.
     this.observer = new ResizeObserver(() => {
-      if (!this.closed && this.container.clientWidth > 0 && this.container.clientHeight > 0) {
+      if (!this.disposed && this.container.clientWidth > 0 && this.container.clientHeight > 0) {
         this.fit.fit();
         this.repaintAfterFit();
       }
@@ -303,8 +444,71 @@ export class Pane {
 
     // GPU rendering with a graceful DOM fallback (plan W0 AC2). On a GPU-context
     // loss we permanently switch to the DOM renderer (recoverFromWebglLoss).
+    // Skipped entirely when the user turned GPU rendering off (setWebglEnabled)
+    // or when the app-wide latch fired after repeated losses — otherwise every
+    // resurrection would silently re-acquire a context we already decided to
+    // stop using.
     this.webgl = null;
     this.webglLost = false;
+    if (this.webglEnabled && !webglPermanentlyDisabled()) {
+      this.attachWebgl(term);
+    }
+
+    this.fit.fit();
+
+    // Work around the production-only xterm DECRQM crash (see decrqm.ts): answer
+    // mode queries ourselves and RETURN TRUE so xterm's minify-broken built-in
+    // requestMode never runs — removing the parser throw that wedged the queue on
+    // every SSH vim launch. Re-registered per buildTerminal (fresh parser).
+    const replyDecrqm = (params: (number | number[])[], ansi: boolean): boolean => {
+      this.writeBytes(new TextEncoder().encode(decrqmReply(decrqmMode(params), ansi)));
+      return true;
+    };
+    term.parser.registerCsiHandler(DECRQM_ANSI, (p) => replyDecrqm(p, true));
+    term.parser.registerCsiHandler(DECRQM_DEC, (p) => replyDecrqm(p, false));
+
+    // Input: UTF-8 keystrokes. Traced so the dump shows what actually reached
+    // the PTY next to the composition events that produced it — the only way to
+    // tell "the syllable was never emitted" from "it was emitted twice".
+    term.onData((data) => {
+      this.imeTrace.push("data", data);
+      this.writeBytes(new TextEncoder().encode(data));
+    });
+
+    // Binary input (mouse reports, some paste modes) is latin1/8-bit — do NOT
+    // re-encode as UTF-8 (plan finding m3).
+    term.onBinary((data) => {
+      const bytes = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i++) {
+        bytes[i] = data.charCodeAt(i) & 0xff;
+      }
+      this.writeBytes(bytes);
+    });
+
+    term.onResize(({ cols, rows }) => {
+      if (this.backendId !== null) {
+        void invoke("resize", { id: this.backendId, cols, rows }).catch(() => {});
+      }
+    });
+
+    // Watchdog liveness signals. onRender = the frame painted; onWriteParsed =
+    // the WriteBuffer drained (the PARSER-liveness signal, the key one for the
+    // freeze). Both are core events, so they fire on either renderer.
+    term.onRender(() => {
+      this.lastRenderAt = Date.now();
+    });
+    term.onWriteParsed(() => {
+      this.lastParsedAt = Date.now();
+    });
+
+    term.textarea?.addEventListener("focus", () => this.onRequestFocus(this.sessionId));
+    this.traceImeEvents(term);
+  }
+
+  /** Load the WebGL renderer onto `term`, with the two independent context-loss
+   *  paths. Extracted from `buildTerminal` only so the "GPU rendering is off"
+   *  branch there stays one line; the behavior is unchanged. */
+  private attachWebgl(term: Terminal): void {
     try {
       const webgl = new WebglAddon();
       // The addon's onContextLoss is gated 3s behind a restore timeout, so it is
@@ -339,52 +543,104 @@ export class Pane {
     } catch (err) {
       console.warn("WebGL renderer unavailable; falling back to DOM:", err);
     }
+  }
 
-    this.fit.fit();
-
-    // Work around the production-only xterm DECRQM crash (see decrqm.ts): answer
-    // mode queries ourselves and RETURN TRUE so xterm's minify-broken built-in
-    // requestMode never runs — removing the parser throw that wedged the queue on
-    // every SSH vim launch. Re-registered per buildTerminal (fresh parser).
-    const replyDecrqm = (params: (number | number[])[], ansi: boolean): boolean => {
-      this.writeBytes(new TextEncoder().encode(decrqmReply(decrqmMode(params), ansi)));
-      return true;
-    };
-    term.parser.registerCsiHandler(DECRQM_ANSI, (p) => replyDecrqm(p, true));
-    term.parser.registerCsiHandler(DECRQM_DEC, (p) => replyDecrqm(p, false));
-
-    // Input: UTF-8 keystrokes.
-    term.onData((data) => {
-      this.writeBytes(new TextEncoder().encode(data));
+  /** Record IME composition + raw keydown events into the per-pane trace ring.
+   *
+   *  `term.textarea` is RECREATED by every `buildTerminal`, so these listeners
+   *  are re-attached per terminal while the ring itself (a Pane field) persists
+   *  — that asymmetry is deliberate: it is precisely a rebuild landing between a
+   *  `compositionstart` and its `compositionend` that we need the ring to show.
+   *
+   *  `compositionend` is also where a resurrection deferred by
+   *  `resurrectTerminal` gets released (see `flushDeferredResurrect`). */
+  private traceImeEvents(term: Terminal): void {
+    const ta = term.textarea;
+    if (!ta) return;
+    ta.addEventListener("compositionstart", (e) => {
+      this.imeTrace.push("compositionstart", (e as CompositionEvent).data ?? "");
     });
-
-    // Binary input (mouse reports, some paste modes) is latin1/8-bit — do NOT
-    // re-encode as UTF-8 (plan finding m3).
-    term.onBinary((data) => {
-      const bytes = new Uint8Array(data.length);
-      for (let i = 0; i < data.length; i++) {
-        bytes[i] = data.charCodeAt(i) & 0xff;
-      }
-      this.writeBytes(bytes);
+    ta.addEventListener("compositionupdate", (e) => {
+      this.imeTrace.push("compositionupdate", (e as CompositionEvent).data ?? "");
     });
-
-    term.onResize(({ cols, rows }) => {
-      if (this.backendId !== null) {
-        void invoke("resize", { id: this.backendId, cols, rows }).catch(() => {});
-      }
+    ta.addEventListener("compositionend", (e) => {
+      this.imeTrace.push("compositionend", (e as CompositionEvent).data ?? "");
+      this.flushDeferredResurrect();
     });
-
-    // Watchdog liveness signals. onRender = the frame painted; onWriteParsed =
-    // the WriteBuffer drained (the PARSER-liveness signal, the key one for the
-    // freeze). Both are core events, so they fire on either renderer.
-    term.onRender(() => {
-      this.lastRenderAt = Date.now();
+    // SAFETY VALVE. An IME can abandon a composition without ever emitting
+    // `compositionend` — losing focus is the common way. Synthesize one so the
+    // composing flag clears, any deferred rebuild is released, and (the
+    // diagnostic win) the abandoned composition is VISIBLE in the ring rather
+    // than looking like a composition that never ended.
+    ta.addEventListener("blur", () => {
+      if (!this.imeTrace.composing) return;
+      this.imeTrace.push("compositionend", "<synthetic: textarea blurred>");
+      this.flushDeferredResurrect();
     });
-    term.onWriteParsed(() => {
-      this.lastParsedAt = Date.now();
+    ta.addEventListener("keydown", (e) => {
+      // `keyCode === 229` is the Windows IME's "the key belongs to the
+      // composition" marker; `isComposing` is the standard flag. Both are
+      // recorded verbatim because the suspected defect is an ORDERING one —
+      // Enter arriving at the PTY before `compositionend` — which is only
+      // visible by comparing these timestamps against the `data` entries.
+      this.imeTrace.push(
+        "keydown",
+        `${e.key} code=${e.code} keyCode=${e.keyCode} isComposing=${e.isComposing}`,
+      );
     });
+  }
 
-    term.textarea?.addEventListener("focus", () => this.onRequestFocus(this.sessionId));
+  /** True while an IME composition is in flight (Hangul/Kana/Pinyin mid-syllable).
+   *  Callers use it to postpone anything that would destroy `term.textarea`. */
+  get isComposing(): boolean {
+    return this.imeTrace.composing;
+  }
+
+  /**
+   * Postpone a rebuild behind an in-flight IME composition, recording (or
+   * keeping) the pending request. Returns true when the caller must return
+   * without rebuilding.
+   *
+   * The policy — including the bound that stops a stuck composing flag from
+   * disarming parser-wedge recovery forever — lives in the pure
+   * `shouldDeferRebuild`. The age is measured from when the deferral CHAIN
+   * began, so a watchdog re-requesting every couple of seconds cannot keep
+   * resetting the clock.
+   *
+   * NOTE the deliberate narrowing: `refit()` and `clearTextureAtlas()` are NOT
+   * deferred. They re-measure and repaint but never recreate the textarea, so
+   * they cannot break a composition — deferring them would only delay legitimate
+   * layout fixes (and the sidebar-collapse repaint path depends on them being
+   * immediate).
+   */
+  private deferForComposition(reason: string, counted: boolean): boolean {
+    const pendingSince = this.pendingRebuild?.at ?? null;
+    if (
+      !shouldDeferRebuild({ composing: this.isComposing, pendingSince, now: Date.now() })
+    ) {
+      return false;
+    }
+    // Keep the ORIGINAL chain start; only the reason/kind is refreshed.
+    this.pendingRebuild = { reason, counted, at: pendingSince ?? Date.now() };
+    return true;
+  }
+
+  /** Run a resurrection that was postponed because an IME composition was in
+   *  flight. Deferred one macrotask past the `compositionend` listener: xterm's
+   *  own CompositionHelper finalizes the syllable from a `setTimeout(0)` armed
+   *  inside ITS compositionend handler (registered first, in `term.open`), so a
+   *  synchronous rebuild here would dispose the terminal before the composed
+   *  text was ever emitted — re-creating the exact bug this defers around. */
+  private flushDeferredResurrect(): void {
+    const pending = this.pendingRebuild;
+    if (pending === null) return;
+    this.pendingRebuild = null;
+    setTimeout(() => {
+      if (this.closed) return;
+      const reason = `${pending.reason} (deferred past IME composition)`;
+      if (pending.counted) this.resurrectTerminal(reason);
+      else this.rebuildForRendererChange(reason);
+    }, 0);
   }
 
   /** Watchdog tick (every RENDER_WATCHDOG_PERIOD_MS). Two independent probes,
@@ -444,6 +700,23 @@ export class Pane {
   private resurrectTerminal(reason: string): void {
     if (this.closed || this.resurrecting) return;
 
+    // IME GUARD. Rebuilding disposes `term.textarea`, and an in-flight Hangul
+    // syllable lives ENTIRELY in that element until `compositionend` commits it.
+    // A watchdog tick landing mid-composition therefore evaporates the syllable
+    // (or, if the IME re-commits against the new textarea, duplicates it) —
+    // exactly the reported "the last character disappears or is doubled".
+    // Postpone instead: `flushDeferredResurrect` runs it just after the
+    // composition ends. Only the LATEST reason is kept, and nothing here is
+    // unbounded — a composition that somehow never ends simply means the next
+    // watchdog tick re-requests, overwriting the pending reason.
+    //
+    // NOTE the deliberate narrowing: `refit()` and `clearTextureAtlas()` are NOT
+    // deferred. They re-measure and repaint but never recreate the textarea, so
+    // they cannot break a composition — deferring them would only delay
+    // legitimate layout fixes (and the sidebar-collapse repaint path depends on
+    // them being immediate).
+    if (this.deferForComposition(reason, true)) return;
+
     // Anti-loop: bound rebuilds within a window. A server re-sending a poison
     // sequence (e.g. a vim redraw) would otherwise wedge the fresh terminal
     // again and again.
@@ -458,10 +731,32 @@ export class Pane {
     }
     this.resurrectTimes.push(now);
     this.resurrections += 1;
-    this.resurrecting = true;
     console.warn(
       `[pane ${this.sessionId}] resurrecting terminal (${reason}); count=${this.resurrections}`,
     );
+    this.rebuildTerminal(now);
+  }
+
+  /**
+   * Rebuild the terminal in place for a NON-failure reason (a renderer switch).
+   *
+   * Kept separate from `resurrectTerminal` so a user toggling GPU rendering a
+   * few times cannot burn the parser-wedge rate-limit budget — which would trip
+   * `parserRecoveryGaveUp`, pop the "Terminal wedged repeatedly" notice, and
+   * disarm the real recovery path. It still honours the IME guard and the
+   * `resurrecting` re-entry latch.
+   */
+  private rebuildForRendererChange(reason: string): void {
+    if (this.closed || this.resurrecting) return;
+    if (this.deferForComposition(reason, false)) return;
+    console.warn(`[pane ${this.sessionId}] rebuilding terminal (${reason})`);
+    this.rebuildTerminal(Date.now());
+  }
+
+  /** The actual teardown + rebuild, shared by both entry points above. `now`
+   *  seeds the liveness timers so the fresh terminal is not instantly re-flagged. */
+  private rebuildTerminal(now: number): void {
+    this.resurrecting = true;
 
     // `finally` so a throw in buildTerminal/refit (e.g. term.open on a detached
     // container) can't latch `resurrecting` and permanently block recovery.
@@ -521,26 +816,102 @@ export class Pane {
     this.term.refresh(0, this.term.rows - 1);
   }
 
-  /** Recover from a WebGL GPU-context loss EXACTLY ONCE — whichever of the raw
-   *  `webglcontextlost` event (instant) or the addon's onContextLoss (~3s later)
-   *  fires first. Dispose the addon so xterm reinstalls the built-in DOM renderer,
-   *  then force a repaint so the live buffer paints instead of a dead-black canvas.
-   *  We do NOT re-acquire WebGL: the same GPU pressure re-loses it (VS Code
-   *  precedent), so the pane stays on the DOM renderer. `label` distinguishes the
-   *  triggering path in the log so an on-device report is unambiguous. */
-  private recoverFromWebglLoss(label: string): void {
-    // Idempotent: the raw event fires first, onContextLoss ~3s later. The `closed`
-    // check also short-circuits if the pane was disposed between the loss event and
-    // this deferred (rAF) call, so we never refit/refresh a disposed terminal.
-    if (this.closed || this.webglLost) return;
-    this.webglLost = true;
-    console.warn(`[pane ${this.sessionId}] WebGL lost (${label}); switching to DOM renderer`);
+  /** Detach the WebGL addon so xterm reinstalls its built-in DOM renderer, then
+   *  repaint. Idempotent, and in scope for a pane whose session has closed but
+   *  which is still mounted — see `shouldDetachWebgl` for why that must be true
+   *  for BOTH callers (the user toggle and the context-loss cascade).
+   *
+   *  On a closed-session pane `refit()` short-circuits on its own `closed`
+   *  guard, so the unconditional `refresh` below is what actually repaints the
+   *  swapped-in renderer — it is load-bearing here, not belt-and-braces. */
+  private detachWebgl(label: string): void {
+    if (
+      !shouldDetachWebgl({
+        disposed: this.disposed,
+        webglAttached: this.webgl !== null,
+      })
+    ) {
+      return;
+    }
     const addon = this.webgl;
     this.webgl = null;
-    addon?.dispose(); // reinstalls the DOM renderer + clears the addon's 3s timer; idempotent
+    console.warn(`[pane ${this.sessionId}] dropping to DOM renderer (${label})`);
+    try {
+      addon?.dispose(); // reinstalls xterm's built-in DOM renderer; idempotent
+    } catch {
+      /* the addon may already be half-torn-down after a context loss */
+    }
     this.refit(); // re-fit + repaint (repaintAfterFit skips clearTextureAtlas now webgl is null)
-    // Fallback repaint in case refit() short-circuits on a 0-size container.
     this.term.refresh(0, this.term.rows - 1);
+  }
+
+  /** Recover from a WebGL GPU-context loss EXACTLY ONCE — whichever of the raw
+   *  `webglcontextlost` event (instant) or the addon's onContextLoss (~3s later)
+   *  fires first. `label` distinguishes the triggering path in the log so an
+   *  on-device report is unambiguous.
+   *
+   *  The recovery is APP-WIDE, not pane-local. WebView2 shares one GPU process
+   *  across the whole webview, so a context loss during the sidebar-collapse
+   *  resize blanks the ENTIRE window (toolbar and status bar included) — which is
+   *  what the user reports. NOTE this is the SUSPECTED mechanism, not an
+   *  established one: the user's report is of the symptom, and the causal link to
+   *  a GPU context loss is exactly what the instrumentation exists to settle.
+   *  So the losing pane escalates: every pane drops to the DOM renderer, and
+   *  after WEBGL_LOSS_LATCH_COUNT losses the app stops using WebGL for the rest
+   *  of the session (re-acquiring just re-loses it — VS Code precedent). */
+  private recoverFromWebglLoss(label: string): void {
+    // Idempotent per pane: the raw event fires first, onContextLoss ~3s later.
+    // The guard is `disposed`, NOT `closed`: that check's only documented job was
+    // disposal safety ("never refit a disposed terminal"), and `disposed` now
+    // serves it precisely. A pane whose ssh session ended is still mounted and
+    // still painting scrollback — bailing here would mean it never escalates, so
+    // it keeps a dead GPU context that nothing repaints, no other pane learns of
+    // the loss, and the latch is starved. That is the dead-black canvas this path
+    // exists to prevent.
+    //
+    // De-duplication across panes is NOT done here (this flag is per-pane, and a
+    // pane dropped by someone else's cascade still has it false) — it is done in
+    // `escalateWebglLoss`, which counts cascades rather than panes.
+    if (this.disposed || this.webglLost) return;
+    this.webglLost = true;
+    console.warn(`[pane ${this.sessionId}] WebGL lost (${label})`);
+    escalateWebglLoss(`${label} @ pane ${this.sessionId}`);
+  }
+
+  /**
+   * Turn GPU (WebGL) rendering on or off for this pane at runtime.
+   *
+   * The escape hatch for the "whole window goes black" report: WebGL on/off is
+   * the single switch that tells a GPU-compositing failure apart from a layout
+   * one, in five seconds, on the user's own machine. It is also the mitigation
+   * for the Hangul column drift if that turns out to be the WebGL renderer's
+   * integer-rounded cell width.
+   *
+   * Idempotent, and safe before or after a resurrection. It never fights
+   * `recoverFromWebglLoss`: once the app-wide latch has fired, re-enabling is a
+   * no-op rather than a re-acquire.
+   *
+   * ASYMMETRY, deliberate: turning GPU rendering OFF reaches a pane whose
+   * session has closed (it is still on screen, still painting through WebGL, and
+   * the toggle is the field falsifier for the blackout hypothesis — it must not
+   * lie). Turning it back ON does NOT: re-attaching requires a fresh Terminal,
+   * and rebuilding a pane with no live backend would discard the scrollback it
+   * is showing with nothing able to redraw it.
+   */
+  setWebglEnabled(enabled: boolean): void {
+    if (this.webglEnabled === enabled) return;
+    this.webglEnabled = enabled;
+    if (!enabled) {
+      this.detachWebgl("GPU rendering disabled");
+      return;
+    }
+    if (this.closed || webglPermanentlyDisabled()) return;
+    // Re-attaching WebGL means a fresh terminal: xterm installs the renderer at
+    // `open()` time and the DOM renderer it fell back to cannot be swapped out
+    // in place. Route through the resurrection path so the IME guard, the
+    // container cleanup, and the post-rebuild refit all apply.
+    this.webglLost = false; // an explicit user opt-in re-arms this pane
+    this.rebuildForRendererChange("GPU rendering re-enabled");
   }
 
   /** Spawn the backend session and begin streaming. Call once after construction.
@@ -673,15 +1044,170 @@ export class Pane {
       msSinceLastRender: this.lastRenderAt ? now - this.lastRenderAt : null,
       msSinceLastParsed: this.lastParsedAt ? now - this.lastParsedAt : null,
       fontFamily: this.term.options.fontFamily,
+      // ── Windows-only forensics (the dev box is macOS; this dump is the ONLY
+      // evidence channel for the black-window and Hangul-alignment reports) ──
+      layout: this.layoutSnapshot(),
+      canvas: this.canvasSnapshot(),
+      dpr: typeof window === "undefined" ? null : window.devicePixelRatio,
+      cell: this.cellSnapshot(),
+      ime: this.imeTrace.entries(),
+      gpu: {
+        webgl: this.webgl !== null,
+        webglLost: this.webglLost,
+        // Without these two, `webgl: false` is ambiguous between "the user opted
+        // out", "the app latched off after repeated losses", and "attaching threw
+        // at startup" — three very different conclusions to draw from a field dump.
+        webglEnabled: this.webglEnabled,
+        webglLatched: webglPermanentlyDisabled(),
+        contextLossCount: webglContextLossCount,
+        lastLossAt: webglLastLossAt,
+      },
       recentErrors: recentGlobalErrors(),
       tailBase64: btoa(bin),
     });
+  }
+
+  /** Shell geometry at dump time. Every lookup is guarded: a dump that throws is
+   *  worse than a dump with holes, because the throw is what the user reports
+   *  instead of the bug. `gridTemplateColumns` is the direct test for "the grid
+   *  track collapsed"; `sidebarDisplay` shows whether the sidebar is still in
+   *  the flow or was removed with `display:none`. */
+  private layoutSnapshot(): Record<string, unknown> {
+    const rectOf = (el: Element | null): Record<string, number> | null => {
+      try {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      } catch {
+        return null;
+      }
+    };
+    const pick = (selector: string): Element | null => {
+      try {
+        return typeof document === "undefined" ? null : document.querySelector(selector);
+      } catch {
+        return null;
+      }
+    };
+    const styleOf = (el: Element | null, prop: string): string | null => {
+      try {
+        if (!el || typeof window === "undefined") return null;
+        return window.getComputedStyle(el).getPropertyValue(prop);
+      } catch {
+        return null;
+      }
+    };
+    const shell = pick("#shell");
+    const sidebar = pick("#sidebar");
+    return {
+      shell: rectOf(shell),
+      sidebar: rectOf(sidebar),
+      center: rectOf(pick("#center")),
+      terminal: rectOf(pick("#terminal")),
+      pane: rectOf(this.container),
+      viewport:
+        typeof window === "undefined"
+          ? null
+          : { width: window.innerWidth, height: window.innerHeight },
+      gridTemplateColumns: styleOf(shell, "grid-template-columns"),
+      sidebarDisplay: styleOf(sidebar, "display"),
+    };
+  }
+
+  /** The render target vs the CSS box. `width`/`height` are the canvas ATTRIBUTES
+   *  — the actual pixel grid the renderer draws into. If they disagree with
+   *  `rect × dpr`, the fault is in the renderer, not the layout: the canvas is
+   *  being stretched, which is exactly how a pane goes black or blurry after a
+   *  resize. */
+  private canvasSnapshot(): Record<string, unknown> | null {
+    try {
+      const canvas = this.container.querySelector<HTMLCanvasElement>(".xterm-screen canvas");
+      if (!canvas) return null;
+      const r = canvas.getBoundingClientRect();
+      return {
+        rect: { width: r.width, height: r.height },
+        width: canvas.width,
+        height: canvas.height,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Measured cell size, at FULL precision — a NON-INTEGER cell width is the
+   *  leading hypothesis for the reported Hangul column drift. At Windows 125% /
+   *  150% display scaling the cell width lands on a fraction; the WebGL renderer
+   *  rasterizes its glyph atlas on an integer pixel grid, so a double-width
+   *  (Hangul) cell accumulates the rounding error across the row and columns
+   *  visibly walk. Derived from the SCREEN element rather than the container so
+   *  padding/scrollbar are excluded. */
+  private cellSnapshot(): Record<string, number> | null {
+    try {
+      const screen = this.container.querySelector<HTMLElement>(".xterm-screen");
+      if (!screen) return null;
+      const r = screen.getBoundingClientRect();
+      const cols = this.term.cols;
+      const rows = this.term.rows;
+      if (!cols || !rows) return null;
+      return { width: r.width / cols, height: r.height / rows };
+    } catch {
+      return null;
+    }
   }
 
   /** Force a full repaint: re-fit, rebuild the glyph atlas, refresh every row.
    *  A field probe (and workaround) for silent renderer wedges. */
   forceRepaint(): void {
     this.refit();
+  }
+
+  /** Write to the OS clipboard, skipping a redundant write of text this pane
+   *  already put there. Copying the same selection twice is common (the user
+   *  re-drags to be sure), and each write is a real IPC + OS round-trip. The
+   *  cache is intentionally NOT invalidated when another app takes the
+   *  clipboard: the worst case is one skipped write of text the user just
+   *  selected, versus an OS call on every mouseup. */
+  private async writeClipboard(text: string): Promise<boolean> {
+    if (text === this.lastClipboardWrite) return true;
+    const ok = await clipboardWriteText(text);
+    if (ok) this.lastClipboardWrite = text;
+    return ok;
+  }
+
+  /** Copy the current selection to the clipboard. Returns false when there is
+   *  nothing selected (or the clipboard channel is unavailable), so a keyboard
+   *  caller can tell the user instead of silently doing nothing.
+   *
+   *  NOTE: unlike copy-on-select this has NO drag threshold — an explicit
+   *  Ctrl+Shift+C is unambiguous intent, and the threshold exists only to
+   *  disambiguate a mouse gesture. */
+  async copySelection(): Promise<boolean> {
+    if (!this.term.hasSelection()) return false;
+    const sel = this.term.getSelection();
+    if (!sel) return false;
+    // BYPASS the dedupe cache deliberately. `lastClipboardWrite` is never
+    // invalidated when another app takes the clipboard, so re-copying the same
+    // selection after the user copied something in a browser would be SKIPPED —
+    // reporting success while the next paste yields the browser's text. That is
+    // the same "paste produced something I did not copy" class as the bug being
+    // fixed. The cache stays on the copy-on-select path, where it saves an OS
+    // round-trip on every mouseup and being wrong costs nothing.
+    const ok = await clipboardWriteText(sel);
+    if (ok) this.lastClipboardWrite = sel;
+    return ok;
+  }
+
+  /** Paste the clipboard at the cursor via `term.paste` (so bracketed-paste
+   *  markers are added when the remote app asked for them), CRLF-normalized for
+   *  the shell (paste.ts). Returns the number of lines pasted — 0 when the
+   *  clipboard was empty or held nothing but CR/NUL noise. */
+  async pasteFromClipboard(): Promise<number> {
+    const raw = await clipboardReadText();
+    if (!raw) return 0;
+    const text = normalizePaste(raw);
+    if (!text) return 0;
+    this.term.paste(text);
+    return countPasteLines(text);
   }
 
   /** Public input sink for the router's dispatch (e.g. a ToDo paste). */
@@ -832,7 +1358,16 @@ export class Pane {
 
   /** Re-fit to the current container size (call after the layout moves us). */
   refit(): void {
-    if (!this.closed && this.container.clientWidth > 0 && this.container.clientHeight > 0) {
+    // Guarded on `disposed`, not `closed`. Geometry maintenance is "the pane is
+    // on screen" work: a pane whose session dropped still shows scrollback, and
+    // it is `relayout()` -> `refit()` that makes a pane's xterm follow a shell
+    // geometry change. Bailing on `closed` meant a disconnected pane kept its
+    // pre-collapse cols/rows while its container grew, letting the shell
+    // background show through the newly uncovered area — the exact black-band
+    // symptom the ResizeObserver above was added to prevent, from a different
+    // cause. (`fit.fit()` fires `onResize`, which no-ops when `backendId` is
+    // null — a closed session has already nulled it.)
+    if (!this.disposed && this.container.clientWidth > 0 && this.container.clientHeight > 0) {
       this.fit.fit();
       this.repaintAfterFit();
     }
@@ -891,14 +1426,21 @@ export class Pane {
    *  blocks the teardown. */
   dispose(opts: { reap?: boolean } = {}): void {
     this.closed = true; // unify the inactive flag so any deferred refit/recover no-ops
+    // Set FIRST, before anything can throw: from here on the terminal is being
+    // destroyed, and `detachWebgl` must refuse even an explicit user request
+    // (which is otherwise allowed to act on a merely session-closed pane).
+    this.disposed = true;
     this.observer.disconnect();
     this.disposeDprWatch?.();
     this.disposeDprWatch = null;
+    this.disposeGestureWatch?.();
+    this.disposeGestureWatch = null;
     if (this.watchdog !== null) {
       window.clearInterval(this.watchdog);
       this.watchdog = null;
     }
     errorWedgeChecks.delete(this.checkWedgeAfterError);
+    webglLossListeners.delete(this.dropToDomRenderer);
     if (opts.reap) {
       const params = reapParamsFor(this.spawnConfig);
       if (params) void invoke("reap_session", { params }).catch(() => {});
@@ -916,6 +1458,77 @@ export class Pane {
     this.webgl?.dispose();
     this.webgl = null;
     this.term.dispose();
+  }
+}
+
+// ── App-wide WebGL context-loss escalation ───────────────────────────────────
+// WebView2 runs ONE GPU process for the whole webview. When a context is lost —
+// the sidebar-collapse resize is the suspected trigger, since it resizes every
+// pane's canvas at once — the blank surface is not confined to the pane that
+// noticed: the user reports the WHOLE window going black, toolbar and status bar
+// included. A pane-local repaint therefore cannot be a complete fix, so any
+// pane's loss drops EVERY pane to the DOM renderer.
+//
+// Same module-singleton pattern as `errorWedgeChecks` below: panes register an
+// arrow-field callback in the constructor and remove it in `dispose`.
+
+/** Distinct loss cascades after which the app stops using WebGL entirely for
+ *  the rest of the session. Re-acquiring a context under the same GPU pressure
+ *  just loses it again (VS Code precedent), and each cycle is a visible black
+ *  flash — after the second one the churn costs more than the GPU renderer is
+ *  worth. */
+const WEBGL_LOSS_LATCH_COUNT = 2;
+/** Loss events landing within this window of each other are ONE cascade (see
+ *  `escalateWebglLoss`). Every pane reacts to a single GPU-process death within
+ *  a few frames, so this only needs to outlast the rAF hop the raw
+ *  `webglcontextlost` listeners defer through. */
+const WEBGL_CASCADE_WINDOW_MS = 1000;
+
+const webglLossListeners = new Set<(label: string) => void>();
+let webglContextLossCount = 0;
+let webglLastLossAt: number | null = null;
+
+/** True once WebGL is permanently off for this session. Consulted by
+ *  `buildTerminal` (so a resurrection does not re-acquire) and by
+ *  `setWebglEnabled` (so a user toggle does not fight the latch). */
+function webglPermanentlyDisabled(): boolean {
+  return webglContextLossCount >= WEBGL_LOSS_LATCH_COUNT;
+}
+
+/** The latch, for UI that must not offer a switch the app will ignore (the
+ *  toolbar GPU toggle). Exported as a function, not a value: it is module-level
+ *  mutable state and a snapshot would go stale the moment a loss lands. */
+export function isWebglLatched(): boolean {
+  return webglPermanentlyDisabled();
+}
+
+/** Record one loss cascade and drop every live pane to the DOM renderer. */
+function escalateWebglLoss(label: string): void {
+  // COUNT CASCADES, NOT PANES. One GPU-process death fires a loss event in every
+  // pane within a few frames, and each arrives here independently (a pane dropped
+  // by someone else's escalation still has its own `webglLost` false until its own
+  // event lands). Counting each would multiply the tally by the pane count: with
+  // two panes the two-loss latch would fire on the FIRST loss, and the dump's
+  // `contextLossCount` — the one field that says whether a blackout correlates
+  // with context loss at all — would be inflated by a factor nobody can see.
+  const now = Date.now();
+  const sameCascade =
+    webglLastLossAt !== null && now - webglLastLossAt <= WEBGL_CASCADE_WINDOW_MS;
+  if (!sameCascade) webglContextLossCount += 1;
+  webglLastLossAt = now;
+  if (webglPermanentlyDisabled()) {
+    console.warn(
+      `[webgl] ${webglContextLossCount} context losses — DOM renderer latched for this session`,
+    );
+  }
+  // Snapshot the set: a listener disposing its pane would otherwise mutate the
+  // collection mid-iteration.
+  for (const drop of [...webglLossListeners]) {
+    try {
+      drop(label);
+    } catch {
+      /* one pane failing to drop must not strand the others on a dead context */
+    }
   }
 }
 

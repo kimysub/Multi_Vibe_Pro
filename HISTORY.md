@@ -2,6 +2,109 @@
 
 > Dated changelog, newest first.
 
+## 2026-08-15 — Four user-reported bugs: instrumentation-first, with two plan hypotheses challenged
+
+**Scope:** sidebar-collapse blackout (A), right-click paste misfire (B), SSH copy/paste (C),
+Korean IME (D). Plan: `.omc/plans/2026-08-15-four-bug-fixes.md`. Executed as a 3-worker team
+split by FILE OWNERSHIP (not by bug), because `src/term/pane.ts` is touched by three of the
+four phases and a per-bug split would have meant 4-way write contention on it.
+
+### Why this entry does NOT claim the bugs are fixed
+The user reported bug A as still broken after TWO previous fixes (2026-07-28 ResizeObserver,
+2026-08-03 grid-column). Both passed architect review and unit tests. Both were verified only
+in headless Chromium — and the bug only manifests in the **Windows WebView2** app, which the
+user confirmed is their environment. GPU compositing, IME ordering, and clipboard timing are
+all classes of failure that Chromium headless cannot reproduce.
+
+So this change ships **instrumentation plus hypothesis-driven mitigation**, and every fix stays
+unchecked in `TODO.md` until a Windows dump confirms it. Gate 1 (tests+build, reachable here)
+is met; Gate 2 (on-device) is not.
+
+### Bug A — whole-window blackout on sidebar collapse
+- **Decisive new fact (user):** the toolbar and status bar go black too, not just the terminal.
+  Those are plain DOM with no canvas. No DOM-layout state can explain them going black, and
+  measurement confirmed it: with the old `display:none` collapse, `#toolbar`/`#status-bar` still
+  measure at full width and correct position. **That exhausts the layout explanation** — i.e. it
+  shows the previous two fixes were aimed at the wrong layer. It does NOT confirm the compositor
+  hypothesis, and the code no longer claims it does.
+- **Changes:** sidebar collapse moved from `hidden`/`display:none` to a width-0 `.collapsed`
+  class (the element never leaves layout); a debounced global repaint after any shell-geometry
+  change (`src/ui/repaint.ts`, pure + 7 tests) running `workstation.relayout()` plus a
+  one-frame compositor nudge; app-wide WebGL-loss escalation with a 2-cascade latch; and a
+  user-facing **GPU toggle** (persisted, `catalog.gpu_rendering`) that is the actual falsifier.
+- **Open counter-argument (worker-1, recorded not resolved):** a WebGL context loss blanks a
+  *canvas*, not sibling compositor layers. For the whole window to blank you need a WebView2
+  GPU-process failure, in which mode the JS `webglcontextlost` event may never fire at all — so
+  `gpu.contextLossCount` would read 0 and the escalation would never run. The decisive test is
+  therefore the **toggle**, not the dump field: if the window still blanks with WebGL off
+  app-wide, the GPU hypothesis is dead.
+
+### Bug B — right-click paste pasted the wrong thing
+- **Root cause (confirmed in code, not hypothesised):** copy-on-select wrote ANY non-empty
+  selection to the clipboard on `mouseup` with no drag-distance threshold, so an accidental
+  1–2px drag silently overwrote the clipboard — and the next right-click pasted that. Second
+  cause: `hasSelection()` was read at `contextmenu` time, so with tmux `set -g mouse on` the
+  right-press itself could create a selection and flip an intended PASTE into a COPY.
+- **Fix:** a 4px drag threshold; the copy/paste decision now reads a snapshot taken at
+  button-2 `mousedown`; capture-phase suppression so xterm's SelectionService never sees the
+  right button; window-level gesture reset so a release outside the pane cannot leave a stale
+  origin. Semantics deliberately unchanged (user's explicit choice).
+
+### Bug C — no keyboard copy/paste existed at all
+`CHORDS` had no copy or paste binding, and xterm's selection is not a DOM selection, so the
+mouse was the only way to copy. Added `Ctrl+Shift+C` / `Ctrl+Shift+V` (bare `Ctrl+C`/`Ctrl+V`
+still reach the PTY as SIGINT/0x16 — asserted in tests), with CRLF normalisation on paste.
+
+### Bug D — Korean IME: partially addressed, and honestly so
+- **Landed:** an `isComposing`/keyCode-229 guard in the shortcut handler (it could
+  `preventDefault()` mid-composition and abort it); deferral of terminal rebuilds while a
+  composition is in flight, **bounded** (`src/term/rebuildDefer.ts`, pure + 6 tests) so a
+  composition abandoned without `compositionend` cannot postpone parser-wedge recovery forever;
+  a per-pane IME/keyboard/data trace ring surfaced in the ⇅ dump.
+- **NOT landed — declared deferral:** the plan's own leading D1 hypothesis (a keydown queue
+  flushing `isComposing` keys after `compositionend`). Deferred deliberately: worker-1 showed
+  the resurrect-destroys-textarea mechanism requires a *simultaneous unreported parser wedge*
+  (the user reports characters DO go in, i.e. no freeze), and proposed a competing mechanism
+  that does not involve IME internals at all (below). Shipping a third speculative change to
+  the keystroke hot path, unverifiable from macOS, is the pattern that already failed twice.
+- **Free falsifier for the landed fix:** `resurrections` is already in the dump and predates
+  this work. A field dump showing `resurrections: 0` right after the symptom kills that
+  hypothesis outright.
+
+### Newly identified, NOT in the plan: a write-ordering race (verified by inspection)
+`Pane.writeBytes` fires `invoke("write", …)` with no await and no queue. `write` is
+`#[tauri::command] pub async fn` (`commands.rs:143`), so each call is an independently spawned
+task that then does `tx.send(Cmd::Write(..))` onto an mpsc (`ssh_session.rs:262`). The channel
+is FIFO, but **which task reaches `send()` first is a race**. A committed Hangul syllable
+followed immediately by Enter is exactly two writes from one JS turn. This explains
+"last character lost or duplicated" with no IME internals, and explains why it is worse over
+SSH. Not fixed — it is outside the approved plan and sits on the hottest path in the app. The
+new IME trace makes it decidable: if the `data` entries are correctly ordered and the remote
+still shows a swap, the fault is in transport and every Phase-4 fix is aimed at the wrong layer.
+
+### Review findings fixed after the fact
+An independent review lane (separate from the authors) found, and this change fixes: a WebGL
+loss counter that multiplied by pane count (the 2-loss latch would fire on the FIRST loss with
+2 panes, and `contextLossCount` — the one field that says whether a blackout correlates with
+context loss — was inflated); an unbounded composition deferral; `refit()` and the
+ResizeObserver still keyed on the overloaded `closed` flag so a disconnected pane stopped
+tracking its container (a black band on collapse, from a *different* cause); GPU context churn
+at boot; a GPU toggle that lied after the latch fired; a clipboard dedupe that could skip an
+explicit `Ctrl+Shift+C`; and stale gesture snapshots.
+
+### Evidence
+`npx tsc --noEmit` clean · `npm run test:unit` **160/160** (was 105) · `npm run build` clean ·
+`cargo test` 139 passed. Boot smoke test run against the real app (`npm run dev` + Playwright):
+0 pageerrors, 0 console errors, sidebar collapse round-trips `280px 1000px 0px` →
+`0px 1280px 0px` → back, `#center` collapsed width == viewport. **No Windows verification.**
+
+### Lesson (extending 2026-08-03's)
+That entry concluded "measure the live DOM, don't just read the code". It was right and still
+insufficient, because it did not say **in which engine**. Measuring in Chromium is what let two
+fixes pass review and fail in the field. The rule now: a fix for an engine-specific symptom is
+not verified until it is measured in that engine — and until then the code, the docs, and the
+TODO must all say so.
+
 ## 2026-08-03 — Fix the ACTUAL cause of the sidebar-collapse layout bug (CSS grid auto-placement)
 - **Symptom (user):** after the 2026-07-28 `ResizeObserver` fix shipped, the user reported the
   problem was still not resolved. Rather than guessing again, this time the app was actually
