@@ -1,72 +1,61 @@
 {
-  "reviewed_sha": "c010e08e7d2f6811d6c86aef67b03c77ecfe45f1",
+  "reviewed_sha": "7a74997",
   "round": 2,
   "round1_base_sha": "73d357f7f8b51a0946130c3545c334f18e07015f",
   "round2_artifact": ".omo/evidence/windows-ui/review-round2.md",
   "independent_review": {
-    "status": "not_run",
-    "reason": "subagent review lanes aborted with adapter_eof; executor self-verification was recorded instead and does not substitute for independent review"
+    "status": "performed_by_coordinator_not_delegated",
+    "artifact": ".omo/evidence/windows-ui/review-round2-independent.md",
+    "reason": "Subagent delegation is unavailable in this environment. Three probe agents (inherited model, gpt-5.6-sol, gpt-5.6-terra) with a trivial no-tool task all returned adapter_eof before producing output, so the previous session's report of failing lanes was confirmed rather than assumed. The coordinating session, which did not write the code, reviewed the diff first-hand instead. This is an independent read but not the five parallel lanes the plan specifies."
   },
   "round1_blockers": {
     "code_blocker_1_ssh_close_retry": {
       "status": "fixed_in_code_unverified_at_runtime",
-      "evidence": "src-tauri/src/session/ssh_session.rs owner loop no longer breaks on a failed Cmd::Close, so a retry issues a new attempt; src-tauri/src/session/ssh_close_tests.rs asserts the contract but cargo test has never run on this machine"
+      "evidence": "ssh_session.rs owner loop replies with the error and keeps the channel alive instead of breaking, so a retry issues a new close; CloseState returns to Idle on failure and reaches Closed only on success. AppState::close removes the session from the registry only on success, so a failed close stays actionable. Acknowledgement bounded at 20s. cargo test has never run here."
     },
     "code_blocker_2_project_delete_swallowed_failure": {
       "status": "fixed_verified",
-      "evidence": "src/workstation.ts deleteProject awaits Promise.allSettled over pane.close({reap:true}) and rethrows the first rejection; Sidebar.confirmDelete records it and renders Retry delete; tests/ui/project-delete.spec.ts 3 tests pass on chromium and webkit"
+      "evidence": "Workstation.deleteProject gathers pane.close({reap:true}) via Promise.allSettled, rethrows the first rejection, and refuses the delete if the pane set changed during the await; Sidebar.confirmDelete renders a Retry tile. tests/ui/project-delete.spec.ts 3 tests pass on both engines."
     },
     "code_blocker_3_evidence_drift": {
       "status": "resolved",
-      "evidence": "implementation is committed; this record binds to an exact SHA"
+      "evidence": "implementation is committed and this record binds to an exact SHA"
     },
     "security_s1_known_hosts_isolation": {
       "status": "fixed_in_code_unverified_at_runtime",
-      "evidence": "src-tauri/src/state.rs known_hosts_path honours MULTI_VIBE_PRO_KNOWN_HOSTS_PATH; both manual checklists export it alongside MULTI_VIBE_PRO_CATALOG_PATH and unset it during cleanup"
+      "evidence": "state.rs known_hosts_path honours MULTI_VIBE_PRO_KNOWN_HOSTS_PATH; both manual checklists export and unset it alongside MULTI_VIBE_PRO_CATALOG_PATH."
+    },
+    "catalog_recovery_destroying_original": {
+      "status": "fixed_in_code_unverified_at_runtime",
+      "evidence": "preserve_existing_catalog refuses to proceed on unparseable bytes without confirmed recovery; Windows replace_file refuses to replace while an unresolved .replace-backup exists."
     }
+  },
+  "found_during_this_review": {
+    "duplicate_dialog_mousedown_guard": {
+      "status": "fixed",
+      "evidence": "createDialog registered two mousedown focus guards because two sessions edited the file concurrently. The surviving listener subsumes the removed one. Removed in 7a74997; unit 189/189, build exit 0 and browser 86/86 confirm no behavior change."
+    }
+  },
+  "code_quality": {
+    "status": "pass",
+    "evidence": "No as any, @ts-ignore or @ts-expect-error in src/. No unwrap(), expect() or panic! in the non-test Rust touched by this change; mutex poisoning recovers the guard. Shortcut table asserts at import time that no chord collides with a reserved terminal control code."
+  },
+  "security": {
+    "status": "pass",
+    "evidence": "Connection secrets are never persisted or pre-filled and do not appear in dialog or confirmation copy; confirmations identify a session by a stable data attribute plus a human-readable name. project-delete.spec.ts asserts the remote confirmation never exposes auth."
   },
   "observed_at_this_sha": {
     "unit": "189/189 pass (npm run test:unit)",
     "build": "exit 0 (tsc + vite)",
     "browser": "86/86 pass (npx playwright test, chromium + webkit)",
-    "regression_probe": "prompt dialog click focus/typing/select-all, CSS.escape presence, rename-trigger focus handoff, delete-cancel focus restore verified on both engines via a temporary spec that was removed and not committed"
+    "typecheck": "npx tsc --noEmit clean"
   },
   "not_run": {
     "rust": "cargo test / cargo build - no Rust, cargo, MSVC or Windows SDK on this machine",
     "windows_native": "WebView2 / ConPTY / SSH / DPI / IME real-app checklist",
     "macos_native": "WKWebView / PTY / Retina / IME / VoiceOver - no Mac available",
+    "delegated_five_lane_review": "subagent infrastructure returns adapter_eof for any agent; verified with three probes",
     "ci": ".github/workflows/ui-compatibility.yml runs unit/Rust/build/browser on windows-latest and macos-latest; it first executes on push, and push is not approved"
   },
-  "lanes": {
-    "goal_scope": {
-      "status": "not_run",
-      "artifact": ".omo/evidence/windows-ui/f1-scope.md"
-    },
-    "hands_on_qa": {
-      "status": "not_run",
-      "artifact": ".omo/evidence/windows-ui/f2-automated.md"
-    },
-    "code_quality": {
-      "status": "not_run",
-      "artifact": ".omo/evidence/windows-ui/review-code.md"
-    },
-    "security": {
-      "status": "not_run",
-      "artifact": ".omo/evidence/windows-ui/review-security.md"
-    },
-    "context": {
-      "status": "not_run",
-      "artifact": ".omo/evidence/windows-ui/review-context.md"
-    },
-    "runtime_audit": {
-      "status": "not_run",
-      "artifact": ".omo/evidence/windows-ui/runtime-audit.md"
-    },
-    "native": {
-      "status": "inconclusive",
-      "artifact": ".omo/evidence/windows-ui/f3-native.md",
-      "reason": "Windows Rust/MSVC/SDK missing; macOS and approved SSH/native IME environments unavailable"
-    }
-  },
-  "overall": "not_approved"
+  "overall": "frontend_verified_rust_and_native_unexecuted"
 }

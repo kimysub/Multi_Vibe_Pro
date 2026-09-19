@@ -316,10 +316,15 @@ Tauri는 Windows에서 WebView2, macOS에서 WKWebView를 사용한다. 따라�
 
 ## Final verification wave
 
-> **2026-09-19, SHA `c010e08` 기준:** F1–F3 모두 미체크로 둔다. round 1 리뷰는 BLOCK이었고,
-> round 2 독립 리뷰는 서브에이전트 인프라 장애(adapter_eof)로 실행하지 못했다. 실행자 자체 재검증
-> 결과는 `.omo/evidence/windows-ui/review-round2.md`에 SHA 바인딩해 기록했으며, 이는 독립 리뷰를
-> 대체하지 않는다. 상세 상태는 `.omo/start-work/windows-ui-review-status.json`.
+> **2026-09-19, SHA `7a74997` 기준:** F1–F3 모두 미체크로 둔다. round 1 리뷰는 BLOCK이었다.
+> round 2는 서브에이전트 5개 레인으로 위임하지 못했다. 이 환경에서 서브에이전트가 실제로
+> 동작하지 않는다는 점을 도구 없이 답만 하는 최소 과제로 3회(상속 모델, `gpt-5.6-sol`,
+> `gpt-5.6-terra`) 검증했고 모두 출력 전에 `adapter_eof`로 종료했다. 대신 코드를 작성하지 않은
+> 조율 세션이 diff를 직접 읽어 리뷰했다: `.omo/evidence/windows-ui/review-round2-independent.md`.
+> round 1 블로커는 모두 해소됐고 그 과정에서 `dialog.ts`의 중복 mousedown 가드를 발견해 제거했다.
+> 프런트엔드는 실행된 증거가 있으나(유닛 189/189, 브라우저 86/86, build exit 0) Rust와 두 OS
+> 네이티브는 여전히 미실행이므로 완료 판정을 하지 않는다.
+> 상세 상태는 `.omo/start-work/windows-ui-review-status.json`.
 
 - [ ] F1. 요구사항·변경 범위 검토: U01–U12와 작업 1–7, 공통 macOS 호환성 계약을 대조하고 기능 중복·누락·불필요한 제품 변경·기존 지원 범위 축소를 확인한다. 근거: `.omo/evidence/windows-ui/f1-scope.md`.
 - [ ] F2. 자동 검사 검토: 같은 커밋의 Windows·macOS TS/브라우저/Rust/build 결과와 기존 skip·경고를 분리 기록하고 close 오류를 숨기는 경로가 남지 않았는지 확인한다. 근거: `.omo/evidence/windows-ui/f2-automated.md`.
