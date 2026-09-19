@@ -9,6 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import type { Catalog, Project } from "../src/ipc.ts";
+import { CatalogStore } from "../src/ui/catalogStore.ts";
 import {
   makeProject,
   makeLocalProject,
@@ -365,4 +366,206 @@ test("catalog transforms preserve catalog-level fields (terminal_font)", () => {
     replaceProject(base, sampleProject({ id: "b", name: "B2" })).terminal_font,
     "Menlo",
   );
+});
+
+// ── CatalogStore preferences + serialized persistence ───────────────────────
+
+type PendingSave = {
+  readonly catalog: Catalog;
+  readonly allowRecoveryOverwrite: boolean;
+  readonly resolve: () => void;
+  readonly reject: (error: Error) => void;
+};
+
+function controlledPersistence(): {
+  readonly pending: PendingSave[];
+  readonly save: (catalog: Catalog, allowRecoveryOverwrite: boolean) => Promise<void>;
+} {
+  const pending: PendingSave[] = [];
+  return {
+    pending,
+    save: (catalog, allowRecoveryOverwrite) =>
+      new Promise<void>((resolve, reject) => {
+        pending.push({ catalog, allowRecoveryOverwrite, resolve, reject });
+      }),
+  };
+}
+
+test("CatalogStore applies legacy defaults and clamps persisted panel preferences", () => {
+  // Given: a legacy catalog and one containing invalid persisted widths.
+  const legacy = new CatalogStore({ projects: [] });
+  const outOfRange = new CatalogStore({
+    projects: [],
+    sidebar_width: 10,
+    file_panel_width: 50_000,
+    file_panel_visible: true,
+  });
+
+  // When: preference getters are read.
+  // Then: legacy defaults and contract bounds are returned.
+  assert.equal(legacy.sidebarWidth, 280);
+  assert.equal(legacy.filePanelWidth, 460);
+  assert.equal(legacy.filePanelVisible, false);
+  assert.equal(outOfRange.sidebarWidth, 200);
+  assert.equal(outOfRange.filePanelWidth, 1000);
+  assert.equal(outOfRange.filePanelVisible, true);
+});
+
+test("CatalogStore setters clamp values and serialize only the latest snapshot", async () => {
+  // Given: a persistence adapter whose completions are controlled by the test.
+  const persistence = controlledPersistence();
+  const store = new CatalogStore({ projects: [] }, null, { save: persistence.save });
+
+  // When: a second preference changes while the first snapshot is in flight.
+  store.setSidebarWidth(320);
+  store.setSidebarWidth(420);
+
+  // Then: only the first snapshot starts until it completes.
+  assert.equal(persistence.pending.length, 1);
+  assert.equal(persistence.pending[0].catalog.sidebar_width, 320);
+  persistence.pending[0].resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(persistence.pending.length, 2);
+  assert.equal(persistence.pending[1].catalog.sidebar_width, 420);
+  assert.equal(store.persistenceState.status, "saving");
+
+  persistence.pending[1].resolve();
+  await store.whenPersistenceSettled();
+  assert.equal(store.persistenceState.status, "saved");
+  assert.notEqual(store.persistenceState.lastSuccessfulSaveAt, null);
+});
+
+test("CatalogStore reports a failed save without starting an overlapping write", async () => {
+  // Given: one in-flight save and a subscriber observing status transitions.
+  const persistence = controlledPersistence();
+  const store = new CatalogStore({ projects: [] }, null, { save: persistence.save });
+  const statuses: string[] = [];
+  const unsubscribe = store.subscribePersistence((state) => statuses.push(state.status));
+
+  // When: the first save fails and another mutation occurs before explicit retry.
+  store.setFilePanelWidth(600);
+  store.setFilePanelVisible(true);
+  persistence.pending[0].reject(new Error("test-owned write failure"));
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Then: the failure is visible and no overlapping save starts.
+  assert.equal(store.persistenceState.status, "failed");
+  assert.equal(persistence.pending.length, 1);
+  assert.deepEqual(statuses, ["idle", "saving", "failed"]);
+  unsubscribe();
+});
+
+test("CatalogStore retry writes the latest snapshot after a concurrent failure", async () => {
+  // Given: a failed write with a newer in-memory snapshot waiting.
+  const persistence = controlledPersistence();
+  const store = new CatalogStore({ projects: [] }, null, { save: persistence.save });
+  store.setFilePanelWidth(600);
+  store.setFilePanelVisible(true);
+  persistence.pending[0].reject(new Error("test-owned write failure"));
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // When: retry is requested once.
+  store.retryPersistence();
+
+  // Then: the latest snapshot is written and success is reported only after completion.
+  assert.equal(persistence.pending.length, 2);
+  assert.equal(persistence.pending[1].catalog.file_panel_width, 600);
+  assert.equal(persistence.pending[1].catalog.file_panel_visible, true);
+  persistence.pending[1].resolve();
+  await store.whenPersistenceSettled();
+  assert.equal(store.persistenceState.status, "saved");
+});
+
+test("CatalogStore blocks automatic saves after corrupt load", () => {
+  // Given: boot supplied a corrupt-catalog recovery state and controlled persistence.
+  const persistence = controlledPersistence();
+  const store = new CatalogStore({ projects: [] }, null, {
+    save: persistence.save,
+    recovery: { reason: "corrupt", catalogPath: "test-fixtures/catalog.json" },
+  });
+
+  // When: preferences change before recovery replacement is confirmed.
+  store.setSidebarWidth(333);
+  store.setFilePanelVisible(true);
+
+  // Then: no write starts and recovery guidance remains observable.
+  assert.equal(persistence.pending.length, 0);
+  assert.deepEqual(store.persistenceState, {
+    status: "recovery_required",
+    lastSuccessfulSaveAt: null,
+    reason: "corrupt",
+    catalogPath: "test-fixtures/catalog.json",
+  });
+
+});
+
+test("CatalogStore recovery retry explicitly preserves and writes the latest snapshot", async () => {
+  // Given: a recovery-blocked store with a newer in-memory snapshot.
+  const persistence = controlledPersistence();
+  const store = new CatalogStore({ projects: [] }, null, {
+    save: persistence.save,
+    recovery: { reason: "corrupt", catalogPath: "test-fixtures/catalog.json" },
+  });
+  store.setSidebarWidth(333);
+  store.setFilePanelVisible(true);
+
+  // When: the user explicitly retries.
+  store.retryPersistence();
+
+  // Then: one recovery-authorized latest snapshot is written before success.
+  assert.equal(persistence.pending.length, 1);
+  assert.equal(persistence.pending[0].allowRecoveryOverwrite, true);
+  assert.equal(persistence.pending[0].catalog.sidebar_width, 333);
+  assert.equal(persistence.pending[0].catalog.file_panel_visible, true);
+  persistence.pending[0].resolve();
+  await store.whenPersistenceSettled();
+
+  assert.equal(store.persistenceState.status, "saved");
+});
+
+test("CatalogStore retains the last successful save time when a later save fails", async () => {
+  // Given: one successful persisted snapshot at a deterministic time.
+  const persistence = controlledPersistence();
+  const store = new CatalogStore({ projects: [] }, null, {
+    save: persistence.save,
+    now: () => 1234,
+  });
+  store.setSidebarWidth(300);
+  persistence.pending[0].resolve();
+  await store.whenPersistenceSettled();
+
+  // When: a later snapshot fails to save.
+  store.setSidebarWidth(301);
+  persistence.pending[1].reject(new Error("test-owned later failure"));
+  await store.whenPersistenceSettled();
+
+  // Then: failure is visible with the prior success timestamp intact.
+  assert.deepEqual(store.persistenceState, {
+    status: "failed",
+    lastSuccessfulSaveAt: 1234,
+    message: "test-owned later failure",
+  });
+});
+
+test("CatalogStore exposes the preserved original path after recovery succeeds", async () => {
+  // Given: a recovery-blocked store whose backend reports a preserved original.
+  const store = new CatalogStore({ projects: [] }, null, {
+    recovery: { reason: "corrupt", catalogPath: "test-fixtures/catalog.json" },
+    now: () => 5678,
+    save: async () => ({ preserved_catalog_path: "test-fixtures/catalog.json.corrupt" }),
+  });
+
+  // When: explicit recovery completes.
+  store.retryPersistence();
+  await store.whenPersistenceSettled();
+
+  // Then: the success state identifies the preserved bytes for user guidance.
+  assert.deepEqual(store.persistenceState, {
+    status: "saved",
+    lastSuccessfulSaveAt: 5678,
+    preservedCatalogPath: "test-fixtures/catalog.json.corrupt",
+  });
 });

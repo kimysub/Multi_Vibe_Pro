@@ -89,6 +89,9 @@ export interface Catalog {
   terminal_font?: string | null;
   /** Sidebar collapsed state. null/absent = expanded. App-wide, not per-project. */
   sidebar_collapsed?: boolean | null;
+  sidebar_width?: number | null;
+  file_panel_width?: number | null;
+  file_panel_visible?: boolean | null;
   /** WebGL terminal rendering. null/absent = ENABLED (the default). This is an
    *  escape hatch, not a setting with a "safe" off position: turning it off
    *  drops every pane to the DOM renderer so a user hitting a GPU-side failure
@@ -97,6 +100,26 @@ export interface Catalog {
    *  new build. App-wide, not per-project. */
   gpu_rendering?: boolean | null;
 }
+
+export type CatalogLoadResult =
+  | { readonly status: "loaded"; readonly catalog: Catalog }
+  | { readonly status: "missing"; readonly catalog: Catalog }
+  | {
+      readonly status: "recovery_required";
+      readonly reason: "corrupt" | "unreadable";
+      readonly catalog_path: string;
+    };
+
+export type CatalogSaveReport = {
+  readonly preserved_catalog_path: string | null;
+};
+
+export type CatalogRecovery = {
+  readonly reason: "corrupt" | "unreadable";
+  readonly catalogPath: string | null;
+};
+
+let currentCatalogRecovery: CatalogRecovery | null = null;
 
 /**
  * True when the Tauri runtime is present (i.e. we are inside the desktop app,
@@ -154,18 +177,47 @@ export async function clipboardReadText(): Promise<string | null> {
  * empty catalog (never throws) when the Tauri backend is absent, so the chrome
  * renders in a plain browser. Real backend errors still propagate to the caller.
  */
+export async function loadCatalogResult(): Promise<CatalogLoadResult> {
+  if (!isTauriAvailable()) return { status: "missing", catalog: { projects: [] } };
+  return invoke<CatalogLoadResult>("load_catalog");
+}
+
 export async function loadCatalog(): Promise<Catalog> {
-  if (!isTauriAvailable()) return { projects: [] };
-  return invoke<Catalog>("load_catalog");
+  let result: CatalogLoadResult;
+  try {
+    result = await loadCatalogResult();
+  } catch {
+    currentCatalogRecovery = { reason: "unreadable", catalogPath: null };
+    return { projects: [] };
+  }
+  switch (result.status) {
+    case "loaded":
+    case "missing":
+      currentCatalogRecovery = null;
+      return result.catalog;
+    case "recovery_required":
+      currentCatalogRecovery = {
+        reason: result.reason,
+        catalogPath: result.catalog_path,
+      };
+      return { projects: [] };
+  }
+}
+
+export function catalogLoadRecovery(): CatalogRecovery | null {
+  return currentCatalogRecovery;
 }
 
 /**
  * Persist the catalog to the backend. A no-op (never throws) without the Tauri
  * backend so sidebar edits don't crash a browser preview.
  */
-export async function saveCatalog(catalog: Catalog): Promise<void> {
-  if (!isTauriAvailable()) return;
-  await invoke("save_catalog", { catalog });
+export async function saveCatalog(
+  catalog: Catalog,
+  allowRecoveryOverwrite = false,
+): Promise<CatalogSaveReport> {
+  if (!isTauriAvailable()) return { preserved_catalog_path: null };
+  return invoke<CatalogSaveReport>("save_catalog", { catalog, allowRecoveryOverwrite });
 }
 
 // ── Files & Git panel commands (cross-platform: local / wsl / ssh) ────────────
