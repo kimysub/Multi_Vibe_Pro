@@ -233,6 +233,17 @@ impl Handler for FixtureHandler {
         Ok(())
     }
 
+    // RFC 4254 §5.3 requires echoing CHANNEL_CLOSE; russh 0.61 leaves that to
+    // the server handler, so without this a shell close is never acknowledged.
+    async fn channel_close(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let _ = session.close(channel);
+        Ok(())
+    }
+
     async fn exec_request(
         &mut self,
         channel: ChannelId,
