@@ -30,6 +30,15 @@
 // `resolveChord` itself (not just the installed handler) so it is
 // unit-testable without a DOM/IME.
 
+import {
+  CompositionGuard,
+  detectShortcutPlatform,
+  hasOpenModal,
+  isEditableShortcutTarget,
+  isTargetInsideModal,
+  type ShortcutPlatform,
+} from "./keyboard.ts";
+
 export type ChordAction =
   | "focus-left"
   | "focus-right"
@@ -46,6 +55,8 @@ export type ChordAction =
   | "font-reset"
   | "copy-selection"
   | "paste-clipboard";
+
+export type PanelAction = "toggle-sidebar" | "toggle-files";
 
 /**
  * A parsed chord descriptor. `key` is the `KeyboardEvent.key` value (or for
@@ -129,6 +140,7 @@ assertNoReservedCollisions();
 function matches(event: KeyboardEvent, chord: Chord): boolean {
   // Treat Ctrl and Meta(Cmd) as interchangeable for Ctrl-based chords so they
   // work on a macOS dev box; on Windows only Ctrl is pressed.
+  if (event.ctrlKey && event.metaKey) return false;
   const ctrlDown = event.ctrlKey || event.metaKey;
   if (chord.ctrl !== ctrlDown) return false;
   if (chord.alt !== event.altKey) return false;
@@ -141,6 +153,38 @@ function matches(event: KeyboardEvent, chord: Chord): boolean {
   return evKey === chord.key;
 }
 
+const hasAltGraph = (event: KeyboardEvent): boolean => event.getModifierState?.("AltGraph") === true;
+
+export function resolvePanelChord(
+  event: KeyboardEvent,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): PanelAction | null {
+  if (isComposingEvent(event) || hasAltGraph(event)) return null;
+  if (event.shiftKey) return null;
+  if (platform === "windows") {
+    if (!event.ctrlKey || !event.altKey || event.metaKey) return null;
+  } else if (platform === "macos") {
+    if (!event.metaKey || !event.altKey || event.ctrlKey) return null;
+  } else {
+    return null;
+  }
+
+  const key = event.key.toLowerCase();
+  if (key === "b" || event.code === "KeyB") return "toggle-sidebar";
+  if (key === "e" || event.code === "KeyE") return "toggle-files";
+  return null;
+}
+
+export function panelShortcutLabel(
+  action: PanelAction,
+  platform: ShortcutPlatform = detectShortcutPlatform(),
+): string | null {
+  const key = action === "toggle-sidebar" ? "B" : "E";
+  if (platform === "windows") return `Ctrl+Alt+${key}`;
+  if (platform === "macos") return `Cmd+Option+${key}`;
+  return null;
+}
+
 /**
  * True while an IME composition is in flight for this event. Checks both the
  * standard `isComposing` flag and the legacy `keyCode === 229` ("IME
@@ -148,9 +192,8 @@ function matches(event: KeyboardEvent, chord: Chord): boolean {
  * keydowns carry 229 without `isComposing` being set, depending on IME/OS
  * version, so both are checked for the guarantee to actually hold on Windows.
  */
-function isComposingEvent(event: KeyboardEvent): boolean {
-  return event.isComposing === true || event.keyCode === 229;
-}
+const isComposingEvent = (event: KeyboardEvent): boolean =>
+  event.isComposing === true || event.keyCode === 229;
 
 /**
  * Resolve a keyboard event to a chord action, or `null` when no chord matches.
@@ -165,11 +208,55 @@ export function resolveChord(
   event: KeyboardEvent,
   chords: ReadonlyArray<Chord> = CHORDS,
 ): ChordAction | null {
-  if (isComposingEvent(event)) return null;
+  if (isComposingEvent(event) || hasAltGraph(event)) return null;
   for (const chord of chords) {
     if (matches(event, chord)) return chord.action;
   }
   return null;
+}
+
+export type ShortcutGuardOptions = {
+  readonly isModalOpen?: () => boolean;
+  readonly compositionGuard?: CompositionGuard;
+};
+
+export type InstallPanelShortcutOptions = ShortcutGuardOptions & {
+  readonly platform?: ShortcutPlatform;
+};
+
+function isKeyboardEvent(event: Event): event is KeyboardEvent {
+  return (
+    "key" in event &&
+    typeof event.key === "string" &&
+    "ctrlKey" in event &&
+    "altKey" in event &&
+    "shiftKey" in event &&
+    "metaKey" in event
+  );
+}
+
+function isShortcutBlocked(
+  event: KeyboardEvent,
+  composition: CompositionGuard,
+  isModalOpen: (() => boolean) | undefined,
+): boolean {
+  return (
+    composition.shouldSuppress(event) ||
+    isEditableShortcutTarget(event.target) ||
+    isTargetInsideModal(event.target) ||
+    (isModalOpen?.() ?? hasOpenModal())
+  );
+}
+
+function installCompositionTracking(target: EventTarget, composition: CompositionGuard): () => void {
+  const onCompositionStart = (): void => composition.start();
+  const onCompositionEnd = (event: Event): void => composition.end(event.timeStamp);
+  target.addEventListener("compositionstart", onCompositionStart, true);
+  target.addEventListener("compositionend", onCompositionEnd, true);
+  return () => {
+    target.removeEventListener("compositionstart", onCompositionStart, true);
+    target.removeEventListener("compositionend", onCompositionEnd, true);
+  };
 }
 
 /**
@@ -182,14 +269,13 @@ export function resolveChord(
 export function installShortcuts(
   onAction: (action: ChordAction) => void,
   target: EventTarget = window,
+  options: ShortcutGuardOptions = {},
 ): () => void {
+  const composition = options.compositionGuard ?? new CompositionGuard();
   const handler = (ev: Event): void => {
-    const event = ev as KeyboardEvent;
-    // Belt-and-suspenders: bail before ever touching the chord table while an
-    // IME composition is in flight (resolveChord also guards this — see
-    // isComposingEvent — but checking here too keeps the composition path
-    // from depending on that internal detail).
-    if (event.isComposing === true || event.keyCode === 229) return;
+    if (!isKeyboardEvent(ev)) return;
+    const event = ev;
+    if (isShortcutBlocked(event, composition, options.isModalOpen)) return;
     const action = resolveChord(event);
     if (action === null) return; // not ours — let the terminal have it
     event.preventDefault();
@@ -199,5 +285,33 @@ export function installShortcuts(
   // Capture phase so we see the key before xterm's textarea, but we only ever
   // consume keys we own.
   target.addEventListener("keydown", handler, true);
-  return () => target.removeEventListener("keydown", handler, true);
+  const disposeComposition = installCompositionTracking(target, composition);
+  return () => {
+    target.removeEventListener("keydown", handler, true);
+    disposeComposition();
+  };
 }
+
+export function installPanelShortcuts(
+  onAction: (action: PanelAction) => void,
+  target: EventTarget = window,
+  options: InstallPanelShortcutOptions = {},
+): () => void {
+  const composition = options.compositionGuard ?? new CompositionGuard();
+  const handler = (event: Event): void => {
+    if (!isKeyboardEvent(event) || isShortcutBlocked(event, composition, options.isModalOpen)) return;
+    const action = resolvePanelChord(event, options.platform ?? detectShortcutPlatform());
+    if (action === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onAction(action);
+  };
+  target.addEventListener("keydown", handler, true);
+  const disposeComposition = installCompositionTracking(target, composition);
+  return () => {
+    target.removeEventListener("keydown", handler, true);
+    disposeComposition();
+  };
+}
+
+export { CompositionGuard, detectShortcutPlatform, type ShortcutPlatform } from "./keyboard.ts";
