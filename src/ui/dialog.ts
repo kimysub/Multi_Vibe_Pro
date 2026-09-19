@@ -51,11 +51,6 @@ function createDialog(options: ConfirmDialogOptions): {
   }
   dialog.setAttribute("role", "dialog");
   dialog.setAttribute("aria-modal", "true");
-  // Without this, a press landing on the dialog box itself focuses the <dialog>
-  // element and steals focus from the focused action (double-click reproduces it).
-  dialog.addEventListener("mousedown", (event) => {
-    if (event.target === dialog) event.preventDefault();
-  });
 
   const title = document.createElement("h2");
   title.className = "app-dialog-title";
