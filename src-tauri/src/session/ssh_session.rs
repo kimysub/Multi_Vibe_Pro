@@ -211,8 +211,20 @@ where
     F: Fn(SessionEvent) + Send + 'static,
 {
     let mut exit_error: Option<String> = None;
+    // The main loop owns channel.wait(), so a close acknowledgement has to be
+    // answered from here; a nested wait loop would never receive it.
+    let mut pending_close: Option<oneshot::Sender<CloseResult>> = None;
+    let close_deadline = tokio::time::sleep(CLOSE_TIMEOUT);
+    tokio::pin!(close_deadline);
     let result = loop {
         tokio::select! {
+            () = &mut close_deadline, if pending_close.is_some() => {
+                if let Some(reply) = pending_close.take() {
+                    let _ = reply.send(Err(
+                        "ssh channel close acknowledgement timed out".to_string(),
+                    ));
+                }
+            }
             msg = channel.wait() => {
                 match msg {
                     // stderr (ExtendedData, ext code 1) is interleaved into the
@@ -247,8 +259,15 @@ where
                                 }
                                 // Don't break yet — more Data may follow before EOF/Close.
                             }
-                            Some(Some(ChannelMsg::Close)) => break Ok(()),
-                            Some(None) => break Err(anyhow::anyhow!("ssh transport ended before channel close")),
+                            Some(Some(ChannelMsg::Close)) => {
+                                if let Some(reply) = pending_close.take() {
+                                    let _ = reply.send(Ok(()));
+                                }
+                                break Ok(());
+                            }
+                            Some(None) => {
+                                break Err(anyhow::anyhow!("ssh transport ended before channel close"))
+                            }
                             Some(Some(_)) => {}
                         }
                     }
@@ -258,7 +277,20 @@ where
                         }
                         // Don't break yet — more Data may follow before EOF/Close.
                     }
-                    Some(ChannelMsg::Close) => break Ok(()),
+                    Some(ChannelMsg::Close) => {
+                        if let Some(reply) = pending_close.take() {
+                            let _ = reply.send(Ok(()));
+                        }
+                        break Ok(());
+                    }
+                    // A peer may answer a close with EOF and never send
+                    // CHANNEL_CLOSE; unrequested EOF is just output ending.
+                    Some(ChannelMsg::Eof) if pending_close.is_some() => {
+                        if let Some(reply) = pending_close.take() {
+                            let _ = reply.send(Ok(()));
+                        }
+                        break Ok(());
+                    }
                     None => break Err(anyhow::anyhow!("ssh transport ended before channel close")),
                     _ => {}
                 }
@@ -277,15 +309,22 @@ where
                     // owner on an acknowledgement failure. A later retry can
                     // therefore issue a new observed close against the same
                     // channel. Dropping all senders remains final teardown.
-                    Some(Cmd::Close(reply)) => match close_channel(&mut channel).await {
-                        Ok(()) => {
-                            let _ = reply.send(Ok(()));
-                            break Ok(());
+                    Some(Cmd::Close(reply)) => {
+                        if let Some(superseded) = pending_close.replace(reply) {
+                            let _ = superseded.send(Err(
+                                "ssh close superseded by a newer attempt".to_string(),
+                            ));
                         }
-                        Err(error) => {
-                            let _ = reply.send(Err(error.to_string()));
+                        if let Err(error) = channel.close().await {
+                            if let Some(reply) = pending_close.take() {
+                                let _ = reply.send(Err(error.to_string()));
+                            }
+                        } else {
+                            close_deadline
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + CLOSE_TIMEOUT);
                         }
-                    },
+                    }
                     None => break close_channel(&mut channel).await,
                 }
             }
