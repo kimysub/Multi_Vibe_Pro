@@ -1,0 +1,32 @@
+html {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  background: #0f172a;
+  color: #e2e8f0;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  padding: 20px;
+}
+
+#controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+button {
+  min-height: 32px;
+  padding: 4px 10px;
+}
+
+#result {
+  display: block;
+  margin-top: 16px;
+  white-space: pre-wrap;
+  font-family: ui-monospace, monospace;
+}
