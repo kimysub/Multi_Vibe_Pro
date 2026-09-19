@@ -27,9 +27,10 @@ import { shouldDeferRebuild } from "./rebuildDefer";
 import { buildTerminalOptions } from "./terminalOptions";
 import { DECRQM_ANSI, DECRQM_DEC, decrqmMode, decrqmReply } from "./decrqm";
 import { reapParamsFor } from "./persistence";
+import { PaneLifecycle, type PaneLifecycleState } from "./lifecycle";
 
 /** Mirrors the Rust `SessionEvent` (serde tag = "kind", content = "data"). */
-type SessionEvent =
+export type SessionEvent =
   | { kind: "output"; data: string } // base64-encoded bytes
   | { kind: "closed"; data: { error: string | null } };
 
@@ -65,6 +66,15 @@ export interface SshSpawnParams {
 export type SpawnConfig =
   | { kind?: "local"; cwd?: string }
   | { kind: "ssh"; ssh: SshSpawnParams };
+
+export interface PaneBackend {
+  spawn: (
+    config: SpawnConfig & { cols: number; rows: number },
+    onEvent: (event: SessionEvent) => void,
+  ) => Promise<number>;
+  close: (id: number) => Promise<void>;
+  reap: (params: NonNullable<ReturnType<typeof reapParamsFor>>) => Promise<void>;
+}
 
 export const FONT_MIN = 8;
 export const FONT_MAX = 28;
@@ -135,12 +145,15 @@ function base64ToBytes(b64: string): Uint8Array {
  *  context churn on every launch and split. */
 export interface PaneOptions {
   webglEnabled?: boolean;
+  backend?: PaneBackend;
 }
 
 /** Callbacks the layout supplies so a pane can report focus + lifecycle. */
 export interface PaneCallbacks {
   /** Called on user interaction (click / keystroke) so the layout focuses us. */
   onRequestFocus: (sessionId: string) => void;
+  onStateChange?: (sessionId: string, state: PaneLifecycleState) => void;
+  onCloseDelayed?: (sessionId: string) => void;
 }
 
 /**
@@ -157,15 +170,13 @@ export class Pane {
    *  to recover from a wedged WriteBuffer. */
   private term!: Terminal;
   private fit!: FitAddon;
-  /** The Rust->JS event stream. Created lazily on first spawn — its constructor
-   *  touches `window.__TAURI_INTERNALS__`, which is absent in a plain browser. */
-  private channel: Channel<SessionEvent> | null = null;
   private readonly spawnConfig: SpawnConfig;
   private readonly observer: ResizeObserver;
   private readonly onRequestFocus: (sessionId: string) => void;
+  private readonly backend: PaneBackend;
+  private readonly hasInjectedBackend: boolean;
 
-  /** Backend spawn id (changes across reconnect). `null` before first spawn. */
-  private backendId: number | null = null;
+  private readonly lifecycle: PaneLifecycle;
   private fontSize: number = FONT_DEFAULT;
   private closed = false;
   /** The pane object was torn down (`dispose`) — the xterm Terminal is gone.
@@ -283,6 +294,28 @@ export class Pane {
     this.container = container;
     this.spawnConfig = spawn;
     this.onRequestFocus = callbacks.onRequestFocus;
+    this.hasInjectedBackend = opts.backend !== undefined;
+    this.backend = opts.backend ?? {
+      spawn: async (config, onEvent) => {
+        const channel = new Channel<SessionEvent>();
+        channel.onmessage = onEvent;
+        return invoke<number>("spawn", { config, onEvent: channel });
+      },
+      close: (id) => invoke<void>("close", { id }),
+      reap: (params) => invoke<void>("reap_session", { params }),
+    };
+    this.lifecycle = new PaneLifecycle({
+      closeBackend: (id) => this.backend.close(id),
+      reapBackend: async () => {
+        const params = reapParamsFor(this.spawnConfig);
+        if (params) await this.backend.reap(params);
+      },
+      onStateChange: (state) => {
+        this.closed = state !== "connecting" && state !== "open";
+        callbacks.onStateChange?.(this.sessionId, state);
+      },
+      onCloseDelayed: () => callbacks.onCloseDelayed?.(this.sessionId),
+    });
     // Set BEFORE buildTerminal: otherwise every pane attaches a WebGL context and
     // a post-construction `setWebglEnabled(false)` immediately destroys it. A user
     // who turned GPU rendering off BECAUSE the window blanks would then get one
@@ -486,8 +519,8 @@ export class Pane {
     });
 
     term.onResize(({ cols, rows }) => {
-      if (this.backendId !== null) {
-        void invoke("resize", { id: this.backendId, cols, rows }).catch(() => {});
+      if (this.lifecycle.backendId !== null) {
+        void invoke("resize", { id: this.lifecycle.backendId, cols, rows }).catch(() => {});
       }
     });
 
@@ -794,8 +827,8 @@ export class Pane {
       // screen. A NORMAL-buffer wedge (plain shell) has no such trigger — that
       // pane stays blank (scrollback lost) until the next output; still strictly
       // better than a permanent freeze, and the field case is alt-screen.
-      if (this.backendId !== null && this.term.rows > 1) {
-        const id = this.backendId;
+      if (this.lifecycle.backendId !== null && this.term.rows > 1) {
+        const id = this.lifecycle.backendId;
         const cols = this.term.cols;
         const rows = this.term.rows;
         void invoke("resize", { id, cols, rows: rows - 1 }).catch(() => {});
@@ -921,6 +954,7 @@ export class Pane {
     try {
       await this.spawn();
     } catch (err) {
+      if (this.disposed || this.lifecycle.state !== "exited") return;
       this.closed = true;
       const msg = String(err);
       this.term.write(`\r\n\x1b[91m[failed to start session: ${msg}]\x1b[0m\r\n`);
@@ -929,24 +963,24 @@ export class Pane {
   }
 
   private async spawn(): Promise<void> {
+    if (this.disposed) return;
     this.clearReconnectBanner();
     // Without the Tauri backend (e.g. a plain `vite` browser preview) there is
     // no session to spawn: show an inline notice instead of crashing the shell.
-    if (!isTauriAvailable()) {
+    if (!isTauriAvailable() && !this.hasInjectedBackend) {
       this.closed = true;
+      this.lifecycle.sessionExited(0);
       this.showNotice("Terminal backend unavailable (run inside the desktop app).");
       return;
     }
-    this.closed = false;
-    if (this.channel === null) {
-      this.channel = new Channel<SessionEvent>();
-      this.channel.onmessage = (msg) => this.handleEvent(msg);
-    }
-    const id = await invoke<number>("spawn", {
-      config: { cols: this.term.cols, rows: this.term.rows, ...this.spawnConfig },
-      onEvent: this.channel,
-    });
-    this.backendId = id;
+    await this.lifecycle.connect((generation) =>
+      this.backend.spawn(
+        { cols: this.term.cols, rows: this.term.rows, ...this.spawnConfig },
+        (msg) => this.handleEvent(generation, msg),
+      ),
+    );
+    const id = this.lifecycle.backendId;
+    if (id === null || !this.lifecycle.acceptsEvents()) return;
     // A fresh session (initial spawn OR reconnect) re-arms parser recovery: the
     // give-up latch and the rebuild-rate window are per-session, so a new
     // connection that fixed the underlying cause isn't left unprotected.
@@ -972,14 +1006,14 @@ export class Pane {
   }
 
   private writeBytes(bytes: Uint8Array): void {
-    if (this.backendId === null) return;
-    const id = this.backendId;
+    if (this.lifecycle.backendId === null) return;
+    const id = this.lifecycle.backendId;
     this.bytesInCount += bytes.length; // counted at the attempt: "the UI sent this"
     invoke("write", { id, data: Array.from(bytes) }).catch((err) => {
       // A silently-dropped keystroke is undebuggable from the UI ("input feels
       // dead" with zero evidence). Surface the failure — unless the pane
       // already moved on (closed / reconnected under a new backend id).
-      if (!this.closed && this.backendId === id) {
+      if (!this.closed && this.lifecycle.backendId === id) {
         this.writeErrorCount += 1;
         console.error("session write failed:", err);
         this.showNotice(`input not delivered: ${err}`);
@@ -1220,7 +1254,7 @@ export class Pane {
    *  Returns false when there is no live backend yet (closed / still spawning), so
    *  the caller can show a "not ready" hint instead of implying success. */
   insertText(text: string): boolean {
-    if (this.backendId === null) return false;
+    if (this.lifecycle.backendId === null) return false;
     this.writeBytes(new TextEncoder().encode(insertTextForTodo(text)));
     return true;
   }
@@ -1263,7 +1297,8 @@ export class Pane {
     }
   }
 
-  private handleEvent(msg: SessionEvent): void {
+  private handleEvent(generation: number, msg: SessionEvent): void {
+    if (!this.lifecycle.acceptsEvents(generation)) return;
     if (msg.kind === "output") {
       const bytes = base64ToBytes(msg.data);
       this.bytesOutCount += bytes.length;
@@ -1271,8 +1306,7 @@ export class Pane {
       this.rememberOutput(bytes);
       this.term.write(bytes);
     } else if (msg.kind === "closed") {
-      this.closed = true;
-      this.backendId = null;
+      if (!this.lifecycle.sessionExited(generation)) return;
       const suffix = msg.data.error ? `: ${msg.data.error}` : "";
       this.term.write(`\r\n\x1b[90m[session closed${suffix}]\x1b[0m\r\n`);
       this.showReconnectBanner();
@@ -1281,11 +1315,14 @@ export class Pane {
 
   /** Re-attaches by re-spawning with the SAME ssh params + tmux_id (plan W4). */
   private async reconnect(): Promise<void> {
+    if (this.disposed || this.lifecycle.state !== "exited") return;
     try {
       await this.spawn();
+      if (this.disposed || !this.lifecycle.acceptsEvents()) return;
       this.clearReconnectBanner();
       this.term.focus();
     } catch (err) {
+      if (this.disposed || this.lifecycle.state !== "exited") return;
       const msg = String(err);
       if (Pane.isPermanentReconnectError(msg)) {
         // A permanent failure on re-attempt (the host key CHANGED — a possible
@@ -1422,13 +1459,30 @@ export class Pane {
    *  tmux session, so persisted sessions don't pile up; a quit / project switch
    *  / transport drop just closes the channel, which DETACHES tmux (the remote
    *  session stays alive to re-attach). A no-op for non-persistent / local panes
-   *  (`reapParamsFor` returns null). Best-effort — a reap never throws and never
-   *  blocks the teardown. */
-  dispose(opts: { reap?: boolean } = {}): void {
-    this.closed = true; // unify the inactive flag so any deferred refit/recover no-ops
-    // Set FIRST, before anything can throw: from here on the terminal is being
-    // destroyed, and `detachWebgl` must refuse even an explicit user request
-    // (which is otherwise allowed to act on a merely session-closed pane).
+   *  (`reapParamsFor` returns null). The returned promise rejects when backend
+   *  close or reap fails, so explicit-close callers can retain a retry tile. */
+  get state(): PaneLifecycleState {
+    return this.lifecycle.state;
+  }
+
+  get closeRequest(): Promise<void> | null {
+    return this.lifecycle.closeRequest;
+  }
+
+  async close(opts: { reap?: boolean } = {}): Promise<void> {
+    await this.lifecycle.close({ reap: opts.reap ?? false });
+    this.teardownRenderer();
+  }
+
+  dispose(opts: { reap?: boolean } = {}): Promise<void> {
+    const closeRequest = this.lifecycle.close({ reap: opts.reap ?? false });
+    this.teardownRenderer();
+    return closeRequest;
+  }
+
+  private teardownRenderer(): void {
+    if (this.disposed) return;
+    this.closed = true;
     this.disposed = true;
     this.observer.disconnect();
     this.disposeDprWatch?.();
@@ -1441,23 +1495,23 @@ export class Pane {
     }
     errorWedgeChecks.delete(this.checkWedgeAfterError);
     webglLossListeners.delete(this.dropToDomRenderer);
-    if (opts.reap) {
-      const params = reapParamsFor(this.spawnConfig);
-      if (params) void invoke("reap_session", { params }).catch(() => {});
-    }
-    if (this.backendId !== null) {
-      void invoke("close", { id: this.backendId }).catch(() => {});
-      this.backendId = null;
-    }
     this.clearReconnectBanner();
     this.pinnedTodos.clear();
     this.pinStrip?.remove();
     this.pinStrip = null;
     // Dispose the GPU addon before the terminal (null after a context loss, so
     // this is a no-op then — no double-dispose).
-    this.webgl?.dispose();
+    try {
+      this.webgl?.dispose();
+    } catch (error) {
+      console.error("terminal renderer disposal failed:", error);
+    }
     this.webgl = null;
-    this.term.dispose();
+    try {
+      this.term.dispose();
+    } catch (error) {
+      console.error("terminal disposal failed:", error);
+    }
   }
 }
 
