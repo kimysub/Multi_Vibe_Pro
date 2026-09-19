@@ -301,9 +301,11 @@ where
 async fn close_channel(channel: &mut russh::Channel<russh::client::Msg>) -> anyhow::Result<()> {
     tokio::time::timeout(CLOSE_TIMEOUT, async {
         channel.close().await?;
+        // A peer may answer a close with EOF instead of CHANNEL_CLOSE; both end
+        // this channel. A dropped stream is still reported as a failure.
         loop {
             match channel.wait().await {
-                Some(ChannelMsg::Close) => return Ok(()),
+                Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) => return Ok(()),
                 None => anyhow::bail!("ssh transport ended before acknowledging channel close"),
                 Some(_) => {}
             }
