@@ -74,6 +74,19 @@ The build is **unsigned**, so Windows **SmartScreen** will warn on first launch
 
 ## 5. What to test
 
+Before native testing, run the locked automated checks:
+
+```powershell
+npm ci --ignore-scripts --no-audit --no-fund
+npm run test:unit
+npm run test:ui
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo build --manifest-path src-tauri/Cargo.toml
+```
+
+`npm run test:ui` covers Chromium and Playwright WebKit with an isolated in-memory catalog. It does not validate WebView2, ConPTY, Windows DPI, SSH/tmux, or a real Korean IME. Follow [the native Windows regression checklist](tests/manual/windows-ui-regression/README.md) for those cases and mark unavailable environments `UNEXECUTED`.
+
 - **Local shell**: the default pane — run `dir`, `pwsh`, etc. Confirms ConPTY works.
 - **SSH session**: connect to a remote host with a password or an OpenSSH key. The
   first connect shows/records the host-key fingerprint (TOFU); a changed key is
