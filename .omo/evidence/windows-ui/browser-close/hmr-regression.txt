@@ -1,0 +1,12 @@
+```javascript
+const root='C:/Users/magne/.codex/worktrees/9bfa/Multi_Vibe_Pro'; const {yauzl}=require(root+'/node_modules/playwright-core/lib/utilsBundle.js'); const file=root+'/.omo/evidence/windows-ui/browser-close/final/close-lifecycle-close-lifecycle-delayed-chromium/trace.zip'; const found=[]; await new Promise((resolve,reject)=>{yauzl.open(file,{lazyEntries:true},(error,zip)=>{if(error)return reject(error);zip.on('entry',e=>{if(!e.fileName.endsWith('.trace'))return zip.readEntry(); zip.openReadStream(e,(error,stream)=>{if(error)return reject(error);let text='';stream.on('data',b=>text+=b);stream.on('end',()=>{for(const l of text.split('\n'))if(/does not provide|SyntaxError|updateStyle|pageError/.test(l))found.push(l.slice(0,1500));zip.readEntry();});});});zip.on('end',resolve);zip.readEntry();});}); console.log(JSON.stringify({trace:file,observedErrors:found.slice(0,8)}));
+```
+
+Exit code: 1
+
+stdout:
+
+
+stderr:
+error: Cannot find module 'C:/Users/magne/.codex/worktrees/9bfa/Multi_Vibe_Pro/node_modules/playwright-core/lib/utilsBundle.js' from 'C:\Users\magne\AppData\Local\Temp\.ctx-mode-PfWD68\script.js'
+

@@ -1,0 +1,26 @@
+{
+  "invocation": "PowerShell ZipFile.OpenRead(trace.zip), .trace entry pageError extraction",
+  "exitCode": 0,
+  "trace": ".omo/evidence/windows-ui/browser-close/final/close-lifecycle-close-lifecycle-delayed-chromium/trace.zip",
+  "observed": {
+    "type": "event",
+    "time": 4165.476,
+    "class": "BrowserContext",
+    "method": "pageError",
+    "params": {
+      "error": {
+        "error": {
+          "message": "The requested module '/@vite/client' does not provide an export named 'createHotContext'",
+          "stack": "",
+          "name": "SyntaxError"
+        }
+      },
+      "location": {
+        "url": "",
+        "line": 0,
+        "column": 0
+      }
+    },
+    "pageId": "page@c29ba33fb0f5afd8958325877a4e0123"
+  }
+}

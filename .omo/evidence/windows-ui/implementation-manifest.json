@@ -1,0 +1,284 @@
+{
+  "base_sha": "73d357f7f8b51a0946130c3545c334f18e07015f",
+  "captured_at": "2026-09-19T03:52:05.475Z",
+  "worktree": "C:\\Users\\magne\\.codex\\worktrees\\9bfa\\Multi_Vibe_Pro",
+  "delivery": "uncommitted",
+  "review_round": 2,
+  "previous_fingerprint": "3db1eb24d8ba28bcaf802f8de4b0d7a4669c56df43a3d32268fc47508425a558",
+  "algorithm": "SHA256(sorted path + NUL + raw-file SHA256 + LF records)",
+  "fingerprint": "afacfcd97427223a74ae21624b801aed9d5f85bab3e7f475658152822efdad76",
+  "files": [
+    {
+      "path": ".github/workflows/ui-compatibility.yml",
+      "sha256": "683f6dcb2794ecfac31ef9ef9ce7774f175b5f09d59bad77cf82ba7c0b0774dd"
+    },
+    {
+      "path": "README.md",
+      "sha256": "9bdc0173e88237a8462738ec9b70e62f0dfb390f3a56d584d65779fed4e4246e"
+    },
+    {
+      "path": "RUNNING_ON_WINDOWS.md",
+      "sha256": "e857316e24fe371c843f47505fb0cfd64513a241dd819c4f77a22b74e43a3edf"
+    },
+    {
+      "path": "index.html",
+      "sha256": "db5b2b68f211f5c2af3cd3618d57336f4e1b06f02f1c513967f746260feb0d57"
+    },
+    {
+      "path": "package-lock.json",
+      "sha256": "13dac11cd68a04762b2540d97a7724f614f9bd27a6e219b5b165164c754365a8"
+    },
+    {
+      "path": "package.json",
+      "sha256": "b77e888bc9eac4c971e2cbeb0802400954fea86551b7f16d8cc3ed46ceae0d14"
+    },
+    {
+      "path": "playwright.config.ts",
+      "sha256": "07c06f920f54de06f092a3cc30b197718c9eacf793670880ef9a8a055d854c6f"
+    },
+    {
+      "path": "src-tauri/src/catalog/mod.rs",
+      "sha256": "901b847b2e174954bbb6b98e1cf3e6e6715dc4fb2e2ed003b1d9b64443e4aebe"
+    },
+    {
+      "path": "src-tauri/src/catalog/storage.rs",
+      "sha256": "f288486d2930e01e9e5ecaeae2d3c0082e856d8838f0af6d70466c70b7c546e8"
+    },
+    {
+      "path": "src-tauri/src/catalog/storage_tests.rs",
+      "sha256": "4b7bd3cf44b37e8151117b2f5595a2b686338ab9561c54d0381fe1c3df22dd47"
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "sha256": "55b59f41faebd3dfaf2f56a73b6b31b82662d3743f0b2fe8346592cecbac5993"
+    },
+    {
+      "path": "src-tauri/src/remote/command_runner.rs",
+      "sha256": "786a66837f86e7c085031e3a1fd434a8f2c9819851a0f8d25111cd99f6971b13"
+    },
+    {
+      "path": "src-tauri/src/remote/reaper.rs",
+      "sha256": "97f4e7b0ba022c83df518fef03ff4f8f56aa56417ffaec13baa1a9e3e36ceaec"
+    },
+    {
+      "path": "src-tauri/src/session/local_session.rs",
+      "sha256": "c6a410b2a4f14259f59729ccb15be0bb5dc702c363cd5f25320157dc2341b721"
+    },
+    {
+      "path": "src-tauri/src/session/mod.rs",
+      "sha256": "aff164319e05460a2823c9975b37ea1b71b716128c1bce0b2baacc1349a90915"
+    },
+    {
+      "path": "src-tauri/src/session/ssh_close_tests.rs",
+      "sha256": "9ab695243a9b1749e7114b1e7bc27324cb370e70cd3c7e5218119ad27d044bf4"
+    },
+    {
+      "path": "src-tauri/src/session/ssh_session.rs",
+      "sha256": "e47dd4ddef5e27f4c762a9fda9db607f58a8c8267fc1d8c15c2d69e3ae2ffda6"
+    },
+    {
+      "path": "src-tauri/src/ssh/close_tests.rs",
+      "sha256": "b047eab0c9b6cef22ff5f3333beecbd7198ba609dd9a4e27039a14901dbceef4"
+    },
+    {
+      "path": "src-tauri/src/ssh/test_fixture.rs",
+      "sha256": "781706f2b9868cf8be49647dda8dfeb00cd6aba25409390847a912b3a8d2402e"
+    },
+    {
+      "path": "src-tauri/src/ssh/tests.rs",
+      "sha256": "323bab6c0c8b7a1239107be728a248ca326e8073cacaa9c408c5aa1dbe0c3af5"
+    },
+    {
+      "path": "src-tauri/src/state.rs",
+      "sha256": "509aa6d2ad1b1be295390312f7874d051b3fbb488658cbc1ea0666d9ea4dba13"
+    },
+    {
+      "path": "src-tauri/src/state_close_tests.rs",
+      "sha256": "1946a08b483ddd5bf37f51fc0bdd64e95c2e92b16c5c6655fe7e9bd1c67183f2"
+    },
+    {
+      "path": "src/filepanel/filePanel.ts",
+      "sha256": "8041f3cf694c8076acb5c1a3d6b857c0f17a3315e27b81b84e47f3787b58a0d5"
+    },
+    {
+      "path": "src/ipc.ts",
+      "sha256": "4edcff09e388981125cdd57e5888a1e0b648f1fdb685c189cd72d35d4a0a3f0c"
+    },
+    {
+      "path": "src/keyboard.ts",
+      "sha256": "06ed7b3a5ceb81b3043d75b6358eb285e6ffaeb5cfaff3dcae25580bfe478f62"
+    },
+    {
+      "path": "src/main.ts",
+      "sha256": "201e70a37bf63a86f0a46660d730d00ee0f6a3582e43d191066529300fe0e883"
+    },
+    {
+      "path": "src/shortcuts.ts",
+      "sha256": "e4829cbf226edac1df83843b516e13b7031184165d26c66f7a997b3d38fdd591"
+    },
+    {
+      "path": "src/styles.css",
+      "sha256": "b8a44cb083a071fe87df3e6630a21de7e88d0b797b61328364281b110336aefe"
+    },
+    {
+      "path": "src/term/lifecycle.ts",
+      "sha256": "f045bd71813f7e49b07142b8ebadd74d7f1013adc976aeee5ffff13ca525b74d"
+    },
+    {
+      "path": "src/term/pane.ts",
+      "sha256": "92cbb404333489475251046e1c640461e8ae064e82099bd7769c058a45988eeb"
+    },
+    {
+      "path": "src/ui/catalogStore.ts",
+      "sha256": "ef3b4b6693cec4b0137d7d7ade54b020711d9cf1b140dd01c5159824372daa58"
+    },
+    {
+      "path": "src/ui/dialog.css",
+      "sha256": "ddc5a9a75a6e476df6bb5b43c34455d9a6f09d1b6ff7dc0fe6f5c052cd4700fe"
+    },
+    {
+      "path": "src/ui/dialog.ts",
+      "sha256": "826803d0de98e8d8e563c3cf49ed4a9af345f7dc0f18804617675ef8600be4fe"
+    },
+    {
+      "path": "src/ui/panelResize.ts",
+      "sha256": "660dad110de27f1910d9edb179737860275250b645d4c41b8ae3ede483a69529"
+    },
+    {
+      "path": "src/ui/persistenceNotice.ts",
+      "sha256": "ac97163c9aae3f50165670798369c612124f6f8d32ad81feb257a01c7ebf0962"
+    },
+    {
+      "path": "src/ui/shellController.ts",
+      "sha256": "933144c1c80d0237a1e3a4685ea46172f0a8fe81df408c79d7e65256f69b2c34"
+    },
+    {
+      "path": "src/ui/shellLayout.ts",
+      "sha256": "4f3db0773d1a60f01bb78138fdfa6d20d527aad0b9467766a95d477bc1749cb1"
+    },
+    {
+      "path": "src/ui/sidebar.ts",
+      "sha256": "5ceb0f85a2a26a2c5a0f3784170df996ee3f26709be34b9b1838b48808ff3486"
+    },
+    {
+      "path": "src/ui/statusBar.ts",
+      "sha256": "741d4bc13370e64d157a2fa4ffecd74959dc3e2db68ff98ecae4f51a22b5d6f4"
+    },
+    {
+      "path": "src/ui/toolbar.ts",
+      "sha256": "fd5cc2411a12e61f664965b0de8821f79cc7cccad3fe23fa15075a237b9048d9"
+    },
+    {
+      "path": "src/workstation.ts",
+      "sha256": "155f1453db47004aa4476849f972ac86ba98fb2c6fb305594efcaa444e381238"
+    },
+    {
+      "path": "tests/catalogStore.test.ts",
+      "sha256": "8330e239c23ff156932c5a78cde148f9d104166f3b5806fa747c835073b94062"
+    },
+    {
+      "path": "tests/manual/close-lifecycle-fixture.html",
+      "sha256": "f12d998c6846feec88760243e0d1801be4f1d03e8c65d9b2145d45ef38f3c99a"
+    },
+    {
+      "path": "tests/manual/close-lifecycle-fixture.ts",
+      "sha256": "85fbb4e15524225a64bac6e88170080c29a93b13d5f6598dc5790bc4d475e5d2"
+    },
+    {
+      "path": "tests/manual/macos-ui-regression/README.md",
+      "sha256": "b8ea4226029c8dace2f1e5fdc5a8ce973db91e72f7b5a23a438300344a408cf5"
+    },
+    {
+      "path": "tests/manual/task1-frontend-qa.mjs",
+      "sha256": "7a215441ce1ceddba5a98d443b8794f88080372bc2bec8159961a05b4fcbb060"
+    },
+    {
+      "path": "tests/manual/task1-lifecycle-browser.mjs",
+      "sha256": "be6f2d98978e7b1ac365a679c93de9b79bc4b60fe826e218725b37e0869d1f76"
+    },
+    {
+      "path": "tests/manual/windows-ui-regression/README.md",
+      "sha256": "3f99a3463944a0e6c899ac7c80aa1db466001d9c859f67b25444bee9bc9bc8ce"
+    },
+    {
+      "path": "tests/paneLifecycle.test.ts",
+      "sha256": "367697589f5a519d69786fc3cc9099b2e8030a3c13535895abe0e56caa472176"
+    },
+    {
+      "path": "tests/shellLayout.test.ts",
+      "sha256": "664a806956659362b4c0aa6853f1ac068e025261b7cbd42dcc366c37b7b93f4b"
+    },
+    {
+      "path": "tests/shortcuts.test.ts",
+      "sha256": "feda83686d1a68e3266680d076b3e9361c2d73cff40e568884aa8c99d0b1a83d"
+    },
+    {
+      "path": "tests/ui/accessibility.spec.ts",
+      "sha256": "cb4caec86afa25851bc242d49fe55fcf0518e372653d7899aa556b07956a9614"
+    },
+    {
+      "path": "tests/ui/close-lifecycle.spec.ts",
+      "sha256": "ee3d8fddc6ee47fdf2ed7867f33a1b23e53d5ceab7031f8713e2fc249d831856"
+    },
+    {
+      "path": "tests/ui/close.spec.ts",
+      "sha256": "9111275d3e5a78a0f6e5f095a5a3b98cfed2dfdebda528c49d05a4d9c8ccd6cb"
+    },
+    {
+      "path": "tests/ui/input-accessibility.spec.ts",
+      "sha256": "d4a40849f633e821847f50aa199a8bfafc513af1ac704e24ef77173d738b97bc"
+    },
+    {
+      "path": "tests/ui/layout.spec.ts",
+      "sha256": "4b34c3669d58e4f9cee83c1d5ae3d9a2ef90d6e1602bc26d2c163eaaaa1e724b"
+    },
+    {
+      "path": "tests/ui/lifecycle.spec.ts",
+      "sha256": "818d57873a92023688dd33b8835fe3e0977b05635828f46f9878043173390b46"
+    },
+    {
+      "path": "tests/ui/persistence.spec.ts",
+      "sha256": "10ead2a347ca67601d0ccca8d95660473ea34359664d7c37cf5260c0bd304783"
+    },
+    {
+      "path": "tests/ui/project-delete.spec.ts",
+      "sha256": "ac65595ce935674b952bcb33f2a986bc32b7095719ba530774f4e0ae847ce7b4"
+    },
+    {
+      "path": "tests/ui/support/catalog.ts",
+      "sha256": "cc8004675d83dbcd01a6ca93d1cdc9b255f9e7a45bcd1bc694233b089c039441"
+    },
+    {
+      "path": "tests/ui/support/tauriHarness.ts",
+      "sha256": "5eb26fc73182c275f03c5b7fef6f441e3a7665555ffdfbe7e7e964621b3e3c9f"
+    },
+    {
+      "path": "tests/ui/task1-adversarial-fixture-01a0b775/fixture.ts",
+      "sha256": "00416acc98fb864ab0bee170d837e3c240ed2e338e61e7895df6524d2c458e21"
+    },
+    {
+      "path": "tests/ui/task1-adversarial-fixture-01a0b775/index.html",
+      "sha256": "3483dc706a2ca3d39a0dd347527c4ffca92da86f9f7deae208f684bf839b38a0"
+    },
+    {
+      "path": "tests/ui/task1-adversarial-fixture-01a0b775/style.css",
+      "sha256": "648b92c35b9d30dda1793961872395f5ef7b91900f53830a6d3de5ded349e048"
+    },
+    {
+      "path": "tests/ui/task1-lifecycle-controls.html",
+      "sha256": "dcbb8f8f6b4a83368f31930ce9da2dc88915b6c1b243525b5c91db5fbdaf9726"
+    },
+    {
+      "path": "tests/ui/task1-lifecycle-controls.spec.ts",
+      "sha256": "7bf6e8147f6033ef8351977500c88426eacae6ceb066f3ec1597276b2b240f50"
+    },
+    {
+      "path": "tests/ui/task1-lifecycle-controls.ts",
+      "sha256": "f29103a575c5c456782d53dba2b06a1cd1114727e275818528dd3508ba050718"
+    },
+    {
+      "path": "tests/ui/vite.test.config.ts",
+      "sha256": "e717d8cb694aa375e4e3ccfc0d66e8d4b325917e8ee5e888ffb666b08e198995"
+    }
+  ]
+}

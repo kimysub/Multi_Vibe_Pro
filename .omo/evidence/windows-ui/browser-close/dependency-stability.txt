@@ -1,0 +1,6 @@
+```javascript
+const fs=require('fs'),crypto=require('crypto'),net=require('net');const root='C:/Users/magne/.codex/worktrees/9bfa/Multi_Vibe_Pro';const deps=['node_modules/@playwright/test/package.json','node_modules/playwright-core/package.json','node_modules/playwright-core/lib/utilsBundle.js'];console.log(JSON.stringify({dependencyStability:deps.map(p=>({path:p,exists:fs.existsSync(root+'/'+p)})),sourceHashes:['tests/manual/close-lifecycle-fixture.html','tests/manual/close-lifecycle-fixture.ts','tests/ui/close-lifecycle.spec.ts'].map(p=>({path:p,sha256:crypto.createHash('sha256').update(fs.readFileSync(root+'/'+p)).digest('hex')}))}));
+```
+
+{"dependencyStability":[{"path":"node_modules/@playwright/test/package.json","exists":false},{"path":"node_modules/playwright-core/package.json","exists":false},{"path":"node_modules/playwright-core/lib/utilsBundle.js","exists":false}],"sourceHashes":[{"path":"tests/manual/close-lifecycle-fixture.html","sha256":"f12d998c6846feec88760243e0d1801be4f1d03e8c65d9b2145d45ef38f3c99a"},{"path":"tests/manual/close-lifecycle-fixture.ts","sha256":"ba030bcb227a0209babab9300a4c62e279c2b0c712df206c76bec3246ae9778c"},{"path":"tests/ui/close-lifecycle.spec.ts","sha256":"2dc56fb2e52afd90518d24514ac27e7f73469c99c1b3058decc963c6df4f615d"}]}
+

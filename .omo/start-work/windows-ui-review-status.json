@@ -1,0 +1,12 @@
+{
+  "base_sha": "73d357f7f8b51a0946130c3545c334f18e07015f",
+  "delivery": "uncommitted worktree; original checkout untouched",
+  "implementation_manifest": ".omo/evidence/windows-ui/implementation-manifest.json",
+  "goal_scope": {"status": "pending", "artifact": ".omo/evidence/windows-ui/f1-scope.md"},
+  "hands_on_qa": {"status": "failed", "artifact": ".omo/evidence/windows-ui/f2-automated.md"},
+  "code_quality": {"status": "pending", "artifact": ".omo/evidence/windows-ui/review-code.md"},
+  "security": {"status": "pending", "artifact": ".omo/evidence/windows-ui/review-security.md"},
+  "context": {"status": "pending", "artifact": ".omo/evidence/windows-ui/review-context.md"},
+  "runtime_audit": {"status": "failed", "artifact": ".omo/evidence/windows-ui/runtime-audit.md"},
+  "native": {"status": "inconclusive", "artifact": ".omo/evidence/windows-ui/f3-native.md", "reason": "Windows Rust/MSVC/SDK missing; macOS and approved SSH/native IME environments unavailable"}
+}
