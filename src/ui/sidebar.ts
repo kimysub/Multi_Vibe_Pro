@@ -127,6 +127,8 @@ export class Sidebar {
   private render(): void {
     const active = document.activeElement;
     const focusKey = active instanceof HTMLElement ? active.dataset.sidebarField : undefined;
+    const focusedId =
+      active instanceof HTMLElement && active.id !== "" && this.root.contains(active) ? active.id : null;
     const fieldValues = new Map<string, string>();
     for (const field of this.root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
       "[data-sidebar-field]",
@@ -166,7 +168,12 @@ export class Sidebar {
         field.value = savedValue;
       }
     }
-    if (focusKey === undefined) return;
+    if (focusKey === undefined) {
+      if (focusedId !== null) {
+        this.root.querySelector<HTMLElement>(`#${CSS.escape(focusedId)}`)?.focus();
+      }
+      return;
+    }
     const replacement = fields.find((candidate) => candidate.dataset.sidebarField === focusKey);
     if (value !== undefined && replacement instanceof HTMLInputElement) replacement.value = value;
     replacement?.focus();

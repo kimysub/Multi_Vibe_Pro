@@ -51,6 +51,11 @@ function createDialog(options: ConfirmDialogOptions): {
   }
   dialog.setAttribute("role", "dialog");
   dialog.setAttribute("aria-modal", "true");
+  // Without this, a press landing on the dialog box itself focuses the <dialog>
+  // element and steals focus from the focused action (double-click reproduces it).
+  dialog.addEventListener("mousedown", (event) => {
+    if (event.target === dialog) event.preventDefault();
+  });
 
   const title = document.createElement("h2");
   title.className = "app-dialog-title";
@@ -77,6 +82,18 @@ function createDialog(options: ConfirmDialogOptions): {
   const onCompositionEnd = (event: CompositionEvent): void => composition.end(event.timeStamp);
   dialog.addEventListener("compositionstart", onCompositionStart);
   dialog.addEventListener("compositionend", onCompositionEnd);
+  // A press on the dialog's own chrome (padding, title, message) is not a press
+  // on a control, so the browser moves focus off the focused button and onto the
+  // modal itself. Keep the pointer press from stealing focus so the keyboard
+  // affordance stays on a real control; presses on controls are untouched.
+  dialog.addEventListener("mousedown", (event) => {
+    const target = event.target;
+    const control =
+      target instanceof HTMLElement
+        ? target.closest("button, input, textarea, select, a[href]")
+        : null;
+    if (control === null) event.preventDefault();
+  });
   const cleanupComposition = (): void => {
     dialog.removeEventListener("compositionstart", onCompositionStart);
     dialog.removeEventListener("compositionend", onCompositionEnd);
