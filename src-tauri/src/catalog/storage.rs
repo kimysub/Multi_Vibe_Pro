@@ -12,7 +12,7 @@ use super::{Catalog, CatalogLoadFailure, CatalogLoadResult, CatalogSaveReport};
 static UNIQUE_FILE_ID: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn load(path: &Path) -> CatalogLoadResult {
-    load_with_restore(path, fs::rename)
+    load_with_restore(path, |from, to| fs::rename(from, to))
 }
 
 fn load_with_restore<F>(path: &Path, restore: F) -> CatalogLoadResult
@@ -47,7 +47,7 @@ pub(super) fn save(
         if !allow_recovery_overwrite {
             bail!("catalog recovery must be confirmed before resolving interrupted replacement");
         }
-        restore_interrupted_replace(path, fs::rename)?;
+        restore_interrupted_replace(path, |from, to| fs::rename(from, to))?;
     }
     let preserved_catalog_path = preserve_existing_catalog(path, allow_recovery_overwrite)?;
     let bytes = serde_json::to_vec_pretty(catalog).context("serialize catalog")?;

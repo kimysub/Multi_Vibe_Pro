@@ -317,35 +317,46 @@ async fn close_attempt(
     tx: mpsc::Sender<Cmd>,
     mut owner_completion: watch::Receiver<Option<CloseResult>>,
 ) -> CloseResult {
+    // Clones out of the watch Ref: holding it would keep the receiver borrowed
+    // across the select! arm and block the second wait_for.
+    async fn owner_result(
+        owner_completion: &mut watch::Receiver<Option<CloseResult>>,
+        context: &str,
+    ) -> CloseResult {
+        let settled = match owner_completion.wait_for(Option::is_some).await {
+            Ok(value) => value.clone(),
+            Err(error) => return Err(format!("{context}: {error}")),
+        };
+        settled.unwrap_or_else(|| Err(format!("{context}: owner completed without a result")))
+    }
+
+    enum Early {
+        Settled(CloseResult),
+        OwnerGone,
+    }
+
     let (reply, receipt) = oneshot::channel();
-    tokio::select! {
+    let early = tokio::select! {
         biased;
-        terminal = owner_completion.wait_for(Option::is_some) => {
-            return terminal
-                .map_err(|error| format!("ssh owner result unavailable: {error}"))?
-                .clone()
-                .ok_or_else(|| "ssh owner completed without a result".to_string())?;
+        terminal = owner_result(&mut owner_completion, "ssh owner result unavailable") => {
+            Some(Early::Settled(terminal))
         }
-        sent = tx.send(Cmd::Close(reply)) => {
-            if sent.is_err() {
-                return owner_completion
-                    .wait_for(Option::is_some)
-                    .await
-                    .map_err(|error| format!("ssh owner ended without a close result: {error}"))?
-                    .clone()
-                    .ok_or_else(|| "ssh owner completed without a close result".to_string())?;
-            }
+        sent = tx.send(Cmd::Close(reply)) => sent.err().map(|_| Early::OwnerGone),
+    };
+    match early {
+        Some(Early::Settled(result)) => return result,
+        Some(Early::OwnerGone) => {
+            return owner_result(&mut owner_completion, "ssh owner ended without a close result")
+                .await;
         }
+        None => {}
     }
 
     tokio::select! {
         biased;
         result = receipt => result
             .map_err(|_| "ssh owner dropped the close receipt".to_string())?,
-        terminal = owner_completion.wait_for(Option::is_some) => terminal
-            .map_err(|error| format!("ssh owner result unavailable: {error}"))?
-            .clone()
-            .ok_or_else(|| "ssh owner completed without a result".to_string())?,
+        terminal = owner_result(&mut owner_completion, "ssh owner result unavailable") => terminal,
     }
 }
 
