@@ -17,7 +17,7 @@ pub(super) fn load(path: &Path) -> CatalogLoadResult {
 
 fn load_with_restore<F>(path: &Path, restore: F) -> CatalogLoadResult
 where
-    F: FnOnce(&Path, &Path) -> std::io::Result<()>,
+    F: for<'a, 'b> FnOnce(&'a Path, &'b Path) -> std::io::Result<()>,
 {
     if restore_interrupted_replace(path, restore).is_err() {
         return recovery_required(path, CatalogLoadFailure::Unreadable);
@@ -166,7 +166,7 @@ fn interrupted_replace_exists(path: &Path) -> Result<bool> {
 
 fn restore_interrupted_replace<F>(path: &Path, restore: F) -> Result<()>
 where
-    F: FnOnce(&Path, &Path) -> std::io::Result<()>,
+    F: for<'a, 'b> FnOnce(&'a Path, &'b Path) -> std::io::Result<()>,
 {
     if !interrupted_replace_exists(path)? {
         return Ok(());

@@ -324,7 +324,7 @@ async fn close_attempt(
             return terminal
                 .map_err(|error| format!("ssh owner result unavailable: {error}"))?
                 .clone()
-                .ok_or_else(|| "ssh owner completed without a result".to_string());
+                .ok_or_else(|| "ssh owner completed without a result".to_string())?;
         }
         sent = tx.send(Cmd::Close(reply)) => {
             if sent.is_err() {
@@ -333,7 +333,7 @@ async fn close_attempt(
                     .await
                     .map_err(|error| format!("ssh owner ended without a close result: {error}"))?
                     .clone()
-                    .ok_or_else(|| "ssh owner completed without a close result".to_string());
+                    .ok_or_else(|| "ssh owner completed without a close result".to_string())?;
             }
         }
     }
@@ -345,7 +345,7 @@ async fn close_attempt(
         terminal = owner_completion.wait_for(Option::is_some) => terminal
             .map_err(|error| format!("ssh owner result unavailable: {error}"))?
             .clone()
-            .ok_or_else(|| "ssh owner completed without a result".to_string()),
+            .ok_or_else(|| "ssh owner completed without a result".to_string())?,
     }
 }
 
