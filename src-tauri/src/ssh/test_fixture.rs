@@ -29,6 +29,7 @@ pub struct Authorized {
     /// password→keyboard-interactive fallback (the `password` is still accepted
     /// over keyboard-interactive). Lets a test exercise the KI rung directly.
     pub reject_password: bool,
+    pub exec_status: Option<u32>,
 }
 
 /// A running test server: its bound port, its host key (so tests can craft a
@@ -241,11 +242,16 @@ impl Handler for FixtureHandler {
         session.channel_success(channel)?;
         // Echo the command back as its "output" so a launch command like
         // `echo MARKER` surfaces MARKER on the client channel, then exit cleanly.
+        if let Some(status) = self.authorized.exec_status.filter(|status| *status != 0) {
+            session.exit_status_request(channel, status)?;
+        }
         session.data(channel, bytes::Bytes::copy_from_slice(data))?;
         session.data(channel, bytes::Bytes::from_static(b"\n"))?;
         session.eof(channel)?;
-        let _ = session.exit_status_request(channel, 0);
-        let _ = session.close(channel);
+        if self.authorized.exec_status == Some(0) {
+            session.exit_status_request(channel, 0)?;
+        }
+        session.close(channel)?;
         Ok(())
     }
 

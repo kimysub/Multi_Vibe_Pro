@@ -4,26 +4,16 @@
 //! DETACHES the tmux session (it keeps running for reconnect by `tmux_id`). But
 //! the user explicitly closing a pane (or deleting a project) is a deliberate
 //! "I'm done" gesture — there the app KILLS the server-side tmux session so they
-//! don't pile up on the host. This is that kill path: BEST-EFFORT, non-blocking,
-//! and silent on failure (offline / no credentials / local shell), since a failed
-//! reap must never block or break the UI close path.
+//! don't pile up on the host. This explicit path waits for the remote command and
+//! returns failure so the caller can retain a retry affordance.
 
 use crate::remote::command_runner::RemoteCommandRunner;
 use crate::tmux::launcher;
 
-/// Fire-and-forget: destroy the remote tmux session named `tmux_id` via
-/// [`launcher::kill_command`] over the one-shot command runner. Spawns a detached
-/// task so the caller (the close path) returns instantly; the reap runs off to the
-/// side and swallows any error (an unreachable host just leaves the session to be
-/// cleaned up on a later reconnect). No-op for a local shell (no runner is built
-/// for those) — callers simply don't invoke this for `LocalSession`s.
-pub fn reap(runner: RemoteCommandRunner, tmux_id: String) {
+/// Destroys the named remote tmux session and returns observed command completion.
+pub async fn reap(runner: RemoteCommandRunner, tmux_id: String) -> anyhow::Result<()> {
     let command = launcher::kill_command(&tmux_id);
-    tokio::spawn(async move {
-        // Best-effort: errors are deliberately ignored (Architecture §4.10 —
-        // a failed reap is non-fatal).
-        let _ = runner.run(&command).await;
-    });
+    runner.run_checked(&command).await.map(|_| ())
 }
 
 #[cfg(test)]

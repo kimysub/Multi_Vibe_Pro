@@ -29,7 +29,12 @@ const READ_BUF: usize = 32 * 1024;
 pub struct LocalSession {
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
-    child: Mutex<Box<dyn Child + Send + Sync>>,
+    child: Arc<Mutex<Option<LocalChild>>>,
+}
+
+struct LocalChild {
+    process: Box<dyn Child + Send + Sync>,
+    kill_sent: bool,
 }
 
 impl LocalSession {
@@ -107,7 +112,10 @@ impl LocalSession {
         let session = Arc::new(LocalSession {
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
-            child: Mutex::new(child),
+            child: Arc::new(Mutex::new(Some(LocalChild {
+                process: child,
+                kill_sent: false,
+            }))),
         });
 
         // Reader thread: coalesced batch -> base64 -> sink. Ends on EOF/error,
@@ -154,19 +162,32 @@ impl LocalSession {
         Ok(())
     }
 
-    /// Explicit close: idempotent kill + reap (≙ the Swift teardown ordering).
-    pub fn close(&self) {
-        if let Ok(mut c) = self.child.lock() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
+    /// Explicit close: idempotent kill + reap on Tokio's blocking worker pool.
+    pub async fn close(&self) -> anyhow::Result<()> {
+        let child = self.child.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut slot = child
+                .lock()
+                .map_err(|error| anyhow::anyhow!("local child lock poisoned: {error}"))?;
+            let Some(child) = slot.as_mut() else {
+                return Ok(());
+            };
+            if !child.kill_sent {
+                child.process.kill()?;
+                child.kill_sent = true;
+            }
+            child.process.wait()?;
+            slot.take();
+            Ok(())
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("local close worker failed: {error}"))?
     }
 }
 
 /// Unifies the local PTY behind the transport seam. The inherent methods are
-/// synchronous (portable-pty is blocking), so the async trait simply delegates —
-/// the brief mutex-guarded write/resize is fine to run inline on the Tokio
-/// worker, and `close` is a quick idempotent kill+reap.
+/// synchronous (portable-pty is blocking). Write/resize remain brief inline
+/// operations; close delegates blocking kill/wait to the blocking worker pool.
 #[async_trait]
 impl Session for LocalSession {
     async fn write(&self, data: &[u8]) -> anyhow::Result<()> {
@@ -177,8 +198,8 @@ impl Session for LocalSession {
         LocalSession::resize(self, cols, rows)
     }
 
-    async fn close(&self) {
-        LocalSession::close(self);
+    async fn close(&self) -> anyhow::Result<()> {
+        LocalSession::close(self).await
     }
 }
 
@@ -193,8 +214,8 @@ mod tests {
     // read loop — proves the spawn/write/read data path works (plan W4 AC4).
     // Unix-only: a headless Windows ConPTY shell isn't guaranteed in CI.
     #[cfg(unix)]
-    #[test]
-    fn local_pty_echoes_command_output() {
+    #[tokio::test]
+    async fn local_pty_echoes_command_output() {
         let (tx, rx) = mpsc::channel::<String>();
         let session = LocalSession::spawn_with_sink(80, 24, None, None, move |ev| {
             if let SessionEvent::Output(b64) = ev {
@@ -219,7 +240,7 @@ mod tests {
                 }
             }
         }
-        session.close();
+        session.close().await.expect("close local pty");
         assert!(
             seen.contains("MVP_MARKER_OK"),
             "expected marker in PTY output, got: {seen:?}"

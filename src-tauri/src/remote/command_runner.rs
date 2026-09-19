@@ -70,9 +70,19 @@ impl RemoteCommandRunner {
 
     /// Runs `command` on the remote and returns its output (stdout + stderr,
     /// `\r` stripped — the PTY-merged stream the Swift runner returns). Errors on
-    /// connect/auth failure, channel/transport failure, or timeout.
+    /// connect/auth failure, channel-open failure, or timeout. Exit status is left
+    /// to existing callers that interpret output (including provisioner cleanup).
     pub async fn run(&self, command: &str) -> anyhow::Result<String> {
-        let fut = self.run_inner(command);
+        self.execute(command, false).await
+    }
+
+    /// Requires a confirmed channel close and zero exit status for explicit reap.
+    pub async fn run_checked(&self, command: &str) -> anyhow::Result<String> {
+        self.execute(command, true).await
+    }
+
+    async fn execute(&self, command: &str, require_success: bool) -> anyhow::Result<String> {
+        let fut = self.run_inner(command, require_success);
         match tokio::time::timeout(self.timeout, fut).await {
             Ok(result) => result,
             Err(_) => Err(anyhow::anyhow!(
@@ -82,7 +92,7 @@ impl RemoteCommandRunner {
         }
     }
 
-    async fn run_inner(&self, command: &str) -> anyhow::Result<String> {
+    async fn run_inner(&self, command: &str, require_success: bool) -> anyhow::Result<String> {
         let mut channel = self
             .pool
             .open_pane(
@@ -97,6 +107,7 @@ impl RemoteCommandRunner {
         channel.exec(true, command.as_bytes()).await?;
 
         let mut out: Vec<u8> = Vec::new();
+        let mut exit_status = None;
         loop {
             match channel.wait().await {
                 Some(ChannelMsg::Data { data }) => out.extend_from_slice(&data),
@@ -105,16 +116,25 @@ impl RemoteCommandRunner {
                 Some(ChannelMsg::ExtendedData { data, .. }) => out.extend_from_slice(&data),
                 // ExitStatus may arrive before EOF; keep collecting any trailing
                 // Data until the channel actually closes.
-                Some(ChannelMsg::ExitStatus { .. }) => {}
-                Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
+                Some(ChannelMsg::ExitStatus { exit_status: status }) => exit_status = Some(status),
+                Some(ChannelMsg::Eof) if !require_success => break,
+                Some(ChannelMsg::Eof) => {}
+                Some(ChannelMsg::Close) => break,
+                None if require_success => anyhow::bail!("remote command transport ended before channel close"),
+                None => break,
                 _ => {}
             }
         }
-        // Close only THIS channel; sibling panes on the shared connection are
-        // unaffected (≙ `SSHChannel.close`, plan W3 AC3).
-        let _ = channel.close().await;
-
         // CR-strip ("\r\n" → "\n"), matching the Swift `OutputBuffer.text`.
-        Ok(String::from_utf8_lossy(&out).replace('\r', ""))
+        let output = String::from_utf8_lossy(&out).replace('\r', "");
+        if !require_success {
+            let _ = channel.close().await;
+            return Ok(output);
+        }
+        match exit_status {
+            Some(0) => Ok(output),
+            Some(status) => anyhow::bail!("remote command exited with status {status}: {output}"),
+            None => anyhow::bail!("remote command closed without an exit status"),
+        }
     }
 }
