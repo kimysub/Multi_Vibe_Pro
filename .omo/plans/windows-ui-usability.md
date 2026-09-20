@@ -139,10 +139,12 @@ Tauri는 Windows에서 WebView2, macOS에서 WKWebView를 사용한다. 따라�
 
 - [ ] 1. 세션 생성·종료 경합과 정리 예외를 안전하게 처리한다.
 
-  **미체크 사유(2026-09-19, SHA `c010e08`):** TS 측 lifecycle은 검증됐다 — `tests/paneLifecycle.test.ts` 포함
+  **미체크 사유(2026-09-20, SHA `30f2777`):** TS 측 lifecycle은 검증됐다 — `tests/paneLifecycle.test.ts` 포함
   유닛 189/189, 브라우저 `tests/ui/lifecycle.spec.ts`·`close-lifecycle.spec.ts`가 chromium+webkit에서 통과.
-  그러나 완료 기준의 local/SSH 실제 종료·PID 회수는 Rust 경로이고 `cargo test`가 한 번도 실행되지 않았다
-  (이 머신에 Rust/MSVC/Windows SDK 없음). macOS 완료 조건도 미실행.
+  Rust도 이제 로컬에서 실행된다(Rust 1.98.1 + MSVC Build Tools 설치 완료): `cargo test --lib` 166/166 통과.
+  SSH 종료 경로의 실제 결함 하나를 이 실행이 잡아냈다 — 클라이언트가 EOF 없이 CHANNEL_CLOSE만 보내
+  20초 타임아웃까지 대기했다. `30f2777`에서 EOF→CLOSE 순서로 고쳤고 SSH 스위트가 85초에서 5.3초로 줄었다.
+  남은 미실행은 실제 Windows PID 회수 확인과 macOS 완료 조건 전체다.
 
   **근거/파일:** `src/term/pane.ts:920–971,1266–1299,1427–1460`, `src/workstation.ts:465–485`, `src-tauri/src/session/{mod,local_session,ssh_session}.rs`, `src-tauri/src/{commands,state}.rs`. 주입 가능한 lifecycle 경계를 `src/term/lifecycle.ts`에 추출한다.
 

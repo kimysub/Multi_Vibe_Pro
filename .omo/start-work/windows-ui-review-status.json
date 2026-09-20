@@ -1,5 +1,5 @@
 {
-  "reviewed_sha": "7a74997",
+  "reviewed_sha": "30f2777",
   "round": 2,
   "round1_base_sha": "73d357f7f8b51a0946130c3545c334f18e07015f",
   "round2_artifact": ".omo/evidence/windows-ui/review-round2.md",
@@ -46,16 +46,28 @@
   },
   "observed_at_this_sha": {
     "unit": "189/189 pass (npm run test:unit)",
+    "rust": "166/166 pass, 1 ignored (cargo test --lib, Rust 1.98.1 + MSVC x86_64-pc-windows-msvc)",
     "build": "exit 0 (tsc + vite)",
     "browser": "86/86 pass (npx playwright test, chromium + webkit)",
     "typecheck": "npx tsc --noEmit clean"
   },
   "not_run": {
-    "rust": "cargo test / cargo build - no Rust, cargo, MSVC or Windows SDK on this machine",
     "windows_native": "WebView2 / ConPTY / SSH / DPI / IME real-app checklist",
     "macos_native": "WKWebView / PTY / Retina / IME / VoiceOver - no Mac available",
-    "delegated_five_lane_review": "subagent infrastructure returns adapter_eof for any agent; verified with three probes",
-    "ci": ".github/workflows/ui-compatibility.yml runs unit/Rust/build/browser on windows-latest and macos-latest; it first executes on push, and push is not approved"
+    "delegated_five_lane_review": "OpenAI-model subagents return adapter_eof; google-antigravity/gemini-3.8-flash works, so the lanes are now runnable but have not been run at this SHA"
   },
-  "overall": "frontend_verified_rust_and_native_unexecuted"
+  "overall": "frontend_and_rust_verified_native_platforms_unexecuted",
+  "rust_environment": {
+    "status": "built_locally_this_session",
+    "toolchain": "rustc 1.98.1, default stable-x86_64-pc-windows-msvc",
+    "linker": "MSVC 14.44.35207 via VS 2022 Build Tools; MinGW is unusable because the cdylib exceeds the 65535 PE export limit"
+  },
+  "ssh_close_defect": {
+    "found_by": "first-ever cargo test run on this repository",
+    "symptom": "four shell-session tests failed with \"ssh channel close acknowledgement timed out\" after waiting the full 20s",
+    "root_cause": "the client sent CHANNEL_CLOSE and waited for the peer to answer, but russh 0.61 removes the channel from its encrypted state before calling the server channel_close handler, so no reply can be emitted from there",
+    "fix": "commit 30f2777 sends EOF before CLOSE (OpenSSH client order) and the fixture answers from channel_eof",
+    "evidence": "SSH suite 28 passed / 0 failed, runtime 85s -> 5.3s as the four 20s timeouts disappear",
+    "pre_existing": "the old close() returned nothing and tests only called it, so this defect shipped on main undetected; main CI never ran cargo test"
+  }
 }
