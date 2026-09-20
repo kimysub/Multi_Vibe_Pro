@@ -1,5 +1,5 @@
 {
-  "reviewed_sha": "30f2777",
+  "reviewed_sha": "0daa415",
   "round": 2,
   "round1_base_sha": "73d357f7f8b51a0946130c3545c334f18e07015f",
   "round2_artifact": ".omo/evidence/windows-ui/review-round2.md",
@@ -52,11 +52,11 @@
     "typecheck": "npx tsc --noEmit clean"
   },
   "not_run": {
-    "windows_native": "WebView2 / ConPTY / SSH / DPI / IME real-app checklist",
-    "macos_native": "WKWebView / PTY / Retina / IME / VoiceOver - no Mac available",
-    "delegated_five_lane_review": "OpenAI-model subagents return adapter_eof; google-antigravity/gemini-3.8-flash works, so the lanes are now runnable but have not been run at this SHA"
+    "windows_native": "WebView2 / ConPTY / SSH / DPI / IME real-app checklist on a real desktop",
+    "macos_native": "WKWebView / Retina / IME / VoiceOver hands-on checklist - no Mac available; CI covers the automated layers only",
+    "delegated_five_lane_review": "OpenAI-model subagents return adapter_eof; google-antigravity/gemini-3.8-flash works, so the lanes are runnable but have not been run at this SHA"
   },
-  "overall": "frontend_and_rust_verified_native_platforms_unexecuted",
+  "overall": "automated_layers_green_on_both_os_native_hands_on_pending",
   "rust_environment": {
     "status": "built_locally_this_session",
     "toolchain": "rustc 1.98.1, default stable-x86_64-pc-windows-msvc",
@@ -69,5 +69,16 @@
     "fix": "commit 30f2777 sends EOF before CLOSE (OpenSSH client order) and the fixture answers from channel_eof",
     "evidence": "SSH suite 28 passed / 0 failed, runtime 85s -> 5.3s as the four 20s timeouts disappear",
     "pre_existing": "the old close() returned nothing and tests only called it, so this defect shipped on main undetected; main CI never ran cargo test"
+  },
+  "ci": {
+    "run": "35482844394",
+    "head_sha": "0daa415",
+    "windows_latest": "success (unit, Rust, build, chromium + webkit)",
+    "macos_latest": "success (unit, Rust, build, chromium + webkit)",
+    "note": "first fully green run on this branch; macOS compatibility is now observed rather than assumed"
+  },
+  "ci_failures_resolved": {
+    "windows_rust_exe_in_path_string": "the test joined its PATH with a colon while asking for POSIX parsing, so a Windows drive letter split the entry; it now builds the PATH with the separator it passes in",
+    "macos_browser_panel_shortcuts": "the specs chose their chord from the Playwright project name, but the app reads navigator, so chromium on a macOS runner expected Meta while the test pressed Control; the specs now read the same navigator values"
   }
 }
