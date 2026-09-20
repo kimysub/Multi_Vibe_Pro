@@ -315,6 +315,11 @@ where
                                 "ssh close superseded by a newer attempt".to_string(),
                             ));
                         }
+                        // EOF first, then CLOSE — the order OpenSSH's client
+                        // uses. The remote sees stdin end and tears its own
+                        // side down, which is what produces the CHANNEL_CLOSE
+                        // this close is waiting for.
+                        let _ = channel.eof().await;
                         if let Err(error) = channel.close().await {
                             if let Some(reply) = pending_close.take() {
                                 let _ = reply.send(Err(error.to_string()));
@@ -339,6 +344,7 @@ where
 
 async fn close_channel(channel: &mut russh::Channel<russh::client::Msg>) -> anyhow::Result<()> {
     tokio::time::timeout(CLOSE_TIMEOUT, async {
+        let _ = channel.eof().await;
         channel.close().await?;
         // A peer may answer a close with EOF instead of CHANNEL_CLOSE; both end
         // this channel. A dropped stream is still reported as a failure.

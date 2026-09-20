@@ -233,9 +233,11 @@ impl Handler for FixtureHandler {
         Ok(())
     }
 
-    // RFC 4254 §5.3 requires echoing CHANNEL_CLOSE; russh 0.61 leaves that to
-    // the server handler, so without this a shell close is never acknowledged.
-    async fn channel_close(
+    // A real shell exits when its stdin closes, which is what makes the server
+    // send CHANNEL_CLOSE back. russh 0.61 drops the channel from its encrypted
+    // state BEFORE calling `channel_close`, so replying from there is a silent
+    // no-op — the reply has to come from the EOF that precedes it.
+    async fn channel_eof(
         &mut self,
         channel: ChannelId,
         session: &mut Session,
