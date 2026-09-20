@@ -315,16 +315,21 @@ mod tests {
 
     #[test]
     fn exe_in_path_string_finds_and_misses() {
-        // Create a fake executable in a temp dir and search a constructed PATH.
         let dir = std::env::temp_dir().join(format!("mvp-shell-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("mvp_fake_tool");
         std::fs::write(&exe, b"#!/bin/sh\n").unwrap();
-        let path = format!("/nonexistent-dir-xyz:{}", dir.display());
+        // A Windows temp dir starts with a drive letter, whose colon would
+        // split the entry in half under the POSIX separator. Assemble the PATH
+        // with the separator the lookup is actually told to use.
+        let windows_sep = cfg!(windows);
+        let sep = if windows_sep { ';' } else { ':' };
+        let absent = if windows_sep { "Z:\\nonexistent-dir-xyz" } else { "/nonexistent-dir-xyz" };
+        let path = format!("{absent}{sep}{}", dir.display());
 
-        assert!(exe_in_path_string("mvp_fake_tool", Some(&path), false));
-        assert!(!exe_in_path_string("definitely_absent_tool", Some(&path), false));
-        assert!(!exe_in_path_string("mvp_fake_tool", None, false));
+        assert!(exe_in_path_string("mvp_fake_tool", Some(&path), windows_sep));
+        assert!(!exe_in_path_string("definitely_absent_tool", Some(&path), windows_sep));
+        assert!(!exe_in_path_string("mvp_fake_tool", None, windows_sep));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

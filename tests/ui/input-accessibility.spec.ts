@@ -6,13 +6,16 @@ async function expanded(page: Page, name: "Sidebar" | "Files"): Promise<string |
   return page.getByRole("button", { name, exact: true }).getAttribute("aria-expanded");
 }
 
-function sidebarChord(projectName: string): string {
-  return projectName === "webkit" ? "Meta+Alt+B" : "Control+Alt+B";
+async function panelChord(page: Page, key: string): Promise<string> {
+  const platform = await page.evaluate(
+    () => `${(navigator as { userAgentData?: { platform?: string } }).userAgentData?.platform ?? ""} ${navigator.platform} ${navigator.userAgent}`,
+  );
+  return /mac|iphone|ipad|ipod/i.test(platform) ? `Meta+Alt+${key}` : `Control+Alt+${key}`;
 }
 
-test("OS panel shortcuts work in workspace and are blocked in editable targets", async ({ uiApp }, testInfo) => {
+test("OS panel shortcuts work in workspace and are blocked in editable targets", async ({ uiApp }) => {
   await uiApp.open();
-  const chord = sidebarChord(testInfo.project.name);
+  const chord = await panelChord(uiApp.page, "B");
   const beforeSidebar = await expanded(uiApp.page, "Sidebar");
   await uiApp.page.keyboard.press(chord);
   expect(await expanded(uiApp.page, "Sidebar")).not.toBe(beforeSidebar);
@@ -25,7 +28,7 @@ test("OS panel shortcuts work in workspace and are blocked in editable targets",
   });
   await expect(uiApp.page.getByRole("textbox", { name: "Harness editable target" })).toBeFocused();
   const beforeFiles = await expanded(uiApp.page, "Files");
-  await uiApp.page.keyboard.press("Control+Alt+E");
+  await uiApp.page.keyboard.press(await panelChord(uiApp.page, "E"));
   expect(await expanded(uiApp.page, "Files")).toBe(beforeFiles);
 });
 
@@ -36,8 +39,8 @@ test("modal blocks background panel and close shortcuts", async ({ uiApp }) => {
   await uiApp.page.getByRole("button", { name: "Close pane", exact: true }).click();
   await expect(uiApp.page.getByRole("dialog")).toBeVisible();
   const sidebarState = await expanded(uiApp.page, "Sidebar");
-  await uiApp.page.keyboard.press("Control+Alt+B");
-  await uiApp.page.keyboard.press("Control+Alt+W");
+  await uiApp.page.keyboard.press(await panelChord(uiApp.page, "B"));
+  await uiApp.page.keyboard.press(await panelChord(uiApp.page, "W"));
   expect(await expanded(uiApp.page, "Sidebar")).toBe(sidebarState);
   await expect(uiApp.page.getByRole("dialog")).toHaveCount(1);
   await expect(uiApp.page.locator(".pane")).toHaveCount(2);
@@ -45,11 +48,12 @@ test("modal blocks background panel and close shortcuts", async ({ uiApp }) => {
   await expect(uiApp.page.getByRole("dialog")).toHaveCount(0);
 });
 
-test("synthetic composition events guard app commands and release after composition", async ({ uiApp }, testInfo) => {
+test("synthetic composition events guard app commands and release after composition", async ({ uiApp }) => {
   await uiApp.open();
   const sidebar = uiApp.page.getByRole("button", { name: "Sidebar", exact: true });
   const initial = await sidebar.getAttribute("aria-expanded");
-  await uiApp.page.evaluate(() => {
+  const usesMeta = (await panelChord(uiApp.page, "B")).startsWith("Meta");
+  await uiApp.page.evaluate((usesMeta) => {
     window.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "ㅎ" }));
     window.dispatchEvent(
       new KeyboardEvent("keydown", {
@@ -57,17 +61,18 @@ test("synthetic composition events guard app commands and release after composit
         cancelable: true,
         code: "KeyB",
         key: "b",
-        ctrlKey: true,
+        ctrlKey: !usesMeta,
+        metaKey: usesMeta,
         altKey: true,
         isComposing: true,
       }),
     );
-  });
+  }, usesMeta);
   expect(await sidebar.getAttribute("aria-expanded")).toBe(initial);
   await uiApp.page.evaluate(() => {
     window.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "한" }));
   });
-  await uiApp.page.keyboard.press(sidebarChord(testInfo.project.name));
+  await uiApp.page.keyboard.press(await panelChord(uiApp.page, "B"));
   expect(await sidebar.getAttribute("aria-expanded")).not.toBe(initial);
 });
 
