@@ -11,6 +11,8 @@ import { clipboardWriteText } from "./ipc";
 import { FilePanel, type FileContext } from "./filepanel/filePanel";
 import { StatusBar } from "./ui/statusBar";
 import { createRepaintScheduler } from "./ui/repaint";
+import { mountMobileToolbar } from "./ui/mobileToolbar";
+import { installMobileViewport } from "./ui/mobileViewport";
 
 // Bootstrap the workstation UI shell (plan W9). The 3-region layout (LEFT
 // sidebar | CENTER toolbar+tiling | RIGHT file-panel placeholder) renders from
@@ -61,6 +63,7 @@ async function boot(): Promise<void> {
     return;
 
   const statusBar = new StatusBar(statusBarEl);
+  installMobileViewport(shellEl);
 
   // Load the catalog and the bundled terminal font together: xterm measures its
   // cell metrics when the first pane opens, so the D2Coding faces must be ready
@@ -137,6 +140,17 @@ async function boot(): Promise<void> {
 
   // The visible toolbar routes through the SAME commands the chords use.
   mountToolbar(toolbarEl, workstation);
+  if (center.parentElement) {
+    const syncMobileKeys = mountMobileToolbar(center.parentElement, () =>
+      workstation.paneFor(router.focusedSessionId),
+    );
+    let previousPaneId: string | null = null;
+    router.onFocusChange((id) => {
+      workstation.paneFor(previousPaneId)?.resetMobileModifiers();
+      previousPaneId = id;
+      syncMobileKeys();
+    });
+  }
 
   // The left sidebar drives projects + ToDos and asks the workstation to switch
   // projects. It SHARES the single CatalogStore above (selecting the restored
@@ -231,15 +245,32 @@ async function boot(): Promise<void> {
   const syncToggle = (): void => {
     const open = !filePanelEl.hidden;
     toggle.classList.toggle("active", open);
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.setAttribute("aria-controls", "file-panel");
     toggle.title = open ? "Hide files & git panel" : "Show files & git panel";
   };
   toggle.addEventListener("click", () => {
     filePanelEl.hidden = !filePanelEl.hidden;
     syncToggle();
     scheduleShellRepaint.schedule();
+    if (!filePanelEl.hidden && window.matchMedia("(max-width: 1100px)").matches) {
+      filePanelEl.focus();
+    }
   });
   syncToggle();
   toolbarEl.append(toggle);
+  const closeFiles = document.createElement("button");
+  closeFiles.type = "button";
+  closeFiles.className = "file-panel-refresh file-panel-close";
+  closeFiles.textContent = "×";
+  closeFiles.setAttribute("aria-label", "Close files panel");
+  closeFiles.addEventListener("click", () => {
+    filePanelEl.hidden = true;
+    syncToggle();
+    scheduleShellRepaint.schedule();
+    toggle.focus();
+  });
+  filePanelEl.querySelector(".file-panel-header")?.append(closeFiles);
 
   // ── GPU rendering escape hatch ────────────────────────────────────────────
   // A user-flippable switch between the WebGL renderer (default) and xterm's DOM
@@ -303,26 +334,45 @@ async function boot(): Promise<void> {
   // the 280px default). Not persisted across restarts, mirroring the file
   // panel's own width, which also resets to its CSS default each launch.
   let expandedSidebarWidth = 280;
+  const compactLayout = window.matchMedia("(max-width: 760px)");
+  let compactSidebarCollapsed = true;
+  const isSidebarCollapsed = (): boolean =>
+    compactLayout.matches ? compactSidebarCollapsed : store.sidebarCollapsed;
   const applySidebarCollapsed = (collapsed: boolean): void => {
+    shellEl.classList.toggle("compact-layout", compactLayout.matches);
     shellEl.style.setProperty("--sidebar-width", collapsed ? "0px" : `${expandedSidebarWidth}px`);
     sidebarEl.classList.toggle("collapsed", collapsed);
     sidebarEl.setAttribute("aria-hidden", String(collapsed));
+    sidebarEl.inert = collapsed;
+    sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
+    sidebarToggle.setAttribute("aria-controls", "sidebar");
     // The drag handle stays in the DOM but goes inert (pointer-events:none) —
     // same no-teardown rule as the aside itself.
     sidebarResizer.classList.toggle("collapsed", collapsed);
     sidebarToggle.textContent = collapsed ? "›" : "‹";
     sidebarToggle.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+    sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
     scheduleShellRepaint.schedule();
   };
   // The one path both the user's click and the debug stress loop below go
   // through, so what the repro exercises is exactly what the user does.
   const setSidebarCollapsed = (collapsed: boolean): void => {
-    store.setSidebarCollapsed(collapsed);
+    // Phone drawer state is transient. Folding or narrowing a desktop window
+    // must not overwrite the user's saved desktop sidebar preference.
+    if (compactLayout.matches) compactSidebarCollapsed = collapsed;
+    else store.setSidebarCollapsed(collapsed);
     applySidebarCollapsed(collapsed);
   };
-  applySidebarCollapsed(store.sidebarCollapsed);
+  applySidebarCollapsed(isSidebarCollapsed());
+  compactLayout.addEventListener("change", () => {
+    compactSidebarCollapsed = true;
+    applySidebarCollapsed(isSidebarCollapsed());
+  });
   sidebarToggle.addEventListener("click", () => {
-    setSidebarCollapsed(!store.sidebarCollapsed);
+    setSidebarCollapsed(!isSidebarCollapsed());
+  });
+  center.addEventListener("pointerdown", () => {
+    if (compactLayout.matches && !compactSidebarCollapsed) setSidebarCollapsed(true);
   });
 
   // ── Debug: deterministic blackout repro ───────────────────────────────────

@@ -1602,3 +1602,265 @@ body.divider-dragging-vertical * {
 .lg-resizer:hover {
   background-color: rgba(59, 130, 246, 0.4);
 }
+
+@media (min-width: 761px) and (max-width: 1100px) {
+  #shell:not(.compact-layout) {
+    grid-template-columns:
+      minmax(0, clamp(0px, var(--sidebar-width, 220px), 220px))
+      minmax(0, 1fr)
+      auto;
+  }
+
+  #shell:not(.compact-layout) #sidebar:not(.collapsed) {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  #shell:not(.compact-layout) .sidebar-toggle,
+  #shell:not(.compact-layout) .sidebar-resizer {
+    left: max(10px, min(var(--sidebar-width, 220px), 220px));
+  }
+}
+
+@media (max-width: 1100px) {
+  #file-panel .file-panel-close {
+    display: block;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  #center {
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .pane-toolbar {
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+  }
+
+  .pane-toolbar > * {
+    flex: 0 0 auto;
+  }
+
+  #file-panel:not([hidden]) {
+    position: absolute;
+    grid-column: auto;
+    grid-row: auto;
+    inset: 0 0 24px auto;
+    z-index: 60;
+    width: clamp(300px, 46vw, 460px);
+    min-width: 0;
+    max-width: calc(100% - 44px);
+    height: auto;
+    box-sizing: border-box;
+  }
+
+  .lg-resizer {
+    display: none;
+    pointer-events: none;
+  }
+}
+
+@media (max-width: 760px) {
+  #shell.compact-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  #shell.compact-layout #center {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  #shell.compact-layout #terminal {
+    min-width: 0;
+    min-height: 0;
+  }
+
+  #shell.compact-layout #status-bar {
+    grid-column: 1;
+    grid-row: 2;
+    gap: 6px;
+    padding: 0 8px;
+  }
+
+  #shell.compact-layout .status-segment {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  #shell.compact-layout #sidebar {
+    position: absolute;
+    grid-column: auto;
+    grid-row: auto;
+    inset: 44px auto 24px 0;
+    z-index: 45;
+    width: min(320px, calc(100% - 44px));
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  #shell.compact-layout #sidebar.collapsed {
+    width: 0;
+    min-width: 0;
+  }
+
+  #shell.compact-layout .sidebar-toggle {
+    top: 0;
+    left: 0;
+    transform: none;
+    z-index: 50;
+    width: 44px;
+    height: 44px;
+    box-sizing: border-box;
+  }
+
+  #shell.compact-layout .sidebar-resizer,
+  #shell.compact-layout .lg-resizer {
+    display: none;
+    pointer-events: none;
+  }
+
+  #shell.compact-layout .pane-toolbar {
+    padding-left: 48px;
+  }
+
+  #shell.compact-layout #file-panel:not([hidden]) {
+    inset: 0 0 24px auto;
+    width: min(460px, calc(100% - 44px));
+    max-width: calc(100% - 44px);
+  }
+
+  #shell.compact-layout .sidebar-header,
+  #shell.compact-layout .working-dir-form,
+  #shell.compact-layout .todo-form,
+  #shell.compact-layout .file-panel-header,
+  #shell.compact-layout .files-bar,
+  #shell.compact-layout .file-open-form {
+    min-width: 0;
+  }
+
+  #shell.compact-layout .sidebar-title,
+  #shell.compact-layout .file-panel-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #shell.compact-layout .sidebar input,
+  #shell.compact-layout .sidebar select,
+  #shell.compact-layout .sidebar textarea,
+  #shell.compact-layout #file-panel input,
+  #shell.compact-layout #file-panel select,
+  #shell.compact-layout #file-panel textarea {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  #shell.compact-layout .file-panel-tabs {
+    min-width: 0;
+    overflow-x: auto;
+  }
+
+  #shell.compact-layout .file-panel-tab {
+    flex: 0 0 auto;
+  }
+
+  #shell.compact-layout .lg-overlay {
+    padding: 8px;
+    box-sizing: border-box;
+  }
+
+  #shell.compact-layout .lg-prompt,
+  #shell.compact-layout .lg-confirm,
+  #shell.compact-layout .lg-help-box {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  #shell.compact-layout .lg-help-list {
+    grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+    gap: 4px 8px;
+  }
+
+  #shell.compact-layout .lg-help-desc,
+  #shell.compact-layout .lg-confirm-msg {
+    overflow-wrap: anywhere;
+  }
+
+  #shell.compact-layout .reconnect-banner {
+    left: 8px;
+    right: 8px;
+    max-width: calc(100% - 16px);
+    box-sizing: border-box;
+    justify-content: space-between;
+    transform: none;
+  }
+}
+
+#mobile-keys {
+  display: none;
+}
+
+.file-panel-close {
+  display: none;
+}
+
+#shell.touch-terminal {
+  inset: var(--visible-top, 0px) 0 auto;
+  height: var(--visible-height, 100dvh);
+  box-sizing: border-box;
+  padding:
+    env(safe-area-inset-top)
+    env(safe-area-inset-right)
+    env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+
+#shell.touch-terminal #center {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+#shell.touch-terminal .pane-toolbar {
+  min-height: 44px;
+  box-sizing: border-box;
+}
+
+#shell.touch-terminal #mobile-keys.mobile-keys {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(44px, 1fr));
+  grid-template-rows: repeat(2, 44px);
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 6px;
+  overflow-x: auto;
+  background-color: #181818;
+  border-top: 1px solid #2b2b2b;
+}
+
+#shell.touch-terminal #mobile-keys .mobile-key {
+  touch-action: manipulation;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px 6px;
+  border: 1px solid #3b3b3b;
+  border-radius: 5px;
+  background-color: #2b2b2b;
+  color: #e6e6e6;
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+#shell.touch-terminal #mobile-keys .mobile-key[aria-pressed="true"] {
+  background-color: #3b82f6;
+  border-color: #3b82f6;
+  color: #fff;
+}

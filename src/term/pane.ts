@@ -27,6 +27,7 @@ import { shouldDeferRebuild } from "./rebuildDefer";
 import { buildTerminalOptions } from "./terminalOptions";
 import { DECRQM_ANSI, DECRQM_DEC, decrqmMode, decrqmReply } from "./decrqm";
 import { reapParamsFor } from "./persistence";
+import { blocksMobileGesture, MobileKeyState, type MobileModifier, type MobileModifiers } from "./mobileKeys";
 
 /** Mirrors the Rust `SessionEvent` (serde tag = "kind", content = "data"). */
 type SessionEvent =
@@ -151,6 +152,8 @@ export interface PaneCallbacks {
  * are stable across that.
  */
 export class Pane {
+  private readonly mobileKeys = new MobileKeyState();
+  private mobileCompositionEndedAt = Number.NEGATIVE_INFINITY;
   readonly sessionId: string;
   readonly container: HTMLElement;
   /** The xterm terminal. NOT readonly: `resurrectTerminal` swaps in a fresh one
@@ -471,8 +474,10 @@ export class Pane {
     // the PTY next to the composition events that produced it — the only way to
     // tell "the syllable was never emitted" from "it was emitted twice".
     term.onData((data) => {
-      this.imeTrace.push("data", data);
-      this.writeBytes(new TextEncoder().encode(data));
+      const input = this.mobileKeys.transformInput(data, this.isComposing);
+      this.notifyMobileModifiers();
+      this.imeTrace.push("data", input);
+      this.writeBytes(new TextEncoder().encode(input));
     });
 
     // Binary input (mouse reports, some paste modes) is latin1/8-bit — do NOT
@@ -558,12 +563,14 @@ export class Pane {
     const ta = term.textarea;
     if (!ta) return;
     ta.addEventListener("compositionstart", (e) => {
+      this.resetMobileModifiers();
       this.imeTrace.push("compositionstart", (e as CompositionEvent).data ?? "");
     });
     ta.addEventListener("compositionupdate", (e) => {
       this.imeTrace.push("compositionupdate", (e as CompositionEvent).data ?? "");
     });
     ta.addEventListener("compositionend", (e) => {
+      this.mobileCompositionEndedAt = e.timeStamp;
       this.imeTrace.push("compositionend", (e as CompositionEvent).data ?? "");
       this.flushDeferredResurrect();
     });
@@ -573,11 +580,13 @@ export class Pane {
     // diagnostic win) the abandoned composition is VISIBLE in the ring rather
     // than looking like a composition that never ended.
     ta.addEventListener("blur", () => {
+      this.resetMobileModifiers();
       if (!this.imeTrace.composing) return;
       this.imeTrace.push("compositionend", "<synthetic: textarea blurred>");
       this.flushDeferredResurrect();
     });
     ta.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) this.resetMobileModifiers();
       // `keyCode === 229` is the Windows IME's "the key belongs to the
       // composition" marker; `isComposing` is the standard flag. Both are
       // recorded verbatim because the suspected defect is an ORDERING one —
@@ -594,6 +603,42 @@ export class Pane {
    *  Callers use it to postpone anything that would destroy `term.textarea`. */
   get isComposing(): boolean {
     return this.imeTrace.composing;
+  }
+
+  get mobileModifiers(): MobileModifiers {
+    return this.mobileKeys.modifiers;
+  }
+
+  blocksMobileGesture(timestamp: number): boolean {
+    // Android may commit the IME immediately BEFORE dispatching pointerdown.
+    // Remember that boundary so the same tap cannot also inject Esc/Ctrl into
+    // the PTY after isComposing has already become false.
+    return blocksMobileGesture(this.isComposing, timestamp - this.mobileCompositionEndedAt);
+  }
+
+  private notifyMobileModifiers(): void {
+    this.container.dispatchEvent(new Event("mobile-modifiers", { bubbles: true }));
+  }
+
+  resetMobileModifiers(): void {
+    this.mobileKeys.reset();
+    this.notifyMobileModifiers();
+  }
+
+  toggleMobileModifier(modifier: MobileModifier): void {
+    if (this.isComposing || this.backendId === null) return;
+    this.mobileKeys.toggle(modifier);
+    this.notifyMobileModifiers();
+  }
+
+  sendMobileKey(key: string): void {
+    if (this.isComposing || this.backendId === null) return;
+    // Consume before term.input emits onData: applying the sticky modifier in
+    // both places would double-prefix Alt. input() keeps xterm's user-input
+    // scroll behavior and the existing traced UTF-8 -> PTY sink in one path.
+    const data = this.mobileKeys.consume(key, this.term.modes.applicationCursorKeysMode);
+    this.notifyMobileModifiers();
+    if (data !== null) this.term.input(data, true);
   }
 
   /**
