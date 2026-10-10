@@ -1767,7 +1767,9 @@ body.divider-dragging-vertical * {
 }
 
 #shell.touch-terminal #center {
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-height: 0;
 }
 
 #shell.touch-terminal .pane-toolbar {

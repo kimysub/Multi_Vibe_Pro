@@ -7,6 +7,13 @@ test("touch keys and responsive drawers share the desktop session lifecycle", as
   const page = uiApp.page;
   const keys = page.locator("#mobile-keys");
   await expect(keys).toBeVisible();
+  const centerBounds = await page.locator("#center").boundingBox();
+  const terminalBounds = await page.locator("#terminal").boundingBox();
+  const keysBounds = await keys.boundingBox();
+  if (!centerBounds || !terminalBounds || !keysBounds) throw new Error("terminal and keys must have bounds");
+  expect(keysBounds.y + keysBounds.height).toBeLessThanOrEqual(centerBounds.y + centerBounds.height);
+  expect(terminalBounds.y + terminalBounds.height).toBeLessThanOrEqual(keysBounds.y);
+  await page.screenshot({ path: testInfo.outputPath("mobile-initial.png"), fullPage: true });
   const ctrl = keys.locator('[data-key="ctrl"]');
   await ctrl.tap();
   await expect(ctrl).toHaveAttribute("aria-pressed", "true");
