@@ -517,6 +517,10 @@ body {
   font-size: 12px;
 }
 
+.ssh-session-hint {
+  word-break: keep-all;
+}
+
 .form-error {
   color: #ef4444;
   font-size: 12px;

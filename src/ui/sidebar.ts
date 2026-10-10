@@ -316,6 +316,34 @@ export class Sidebar {
       existing?.root_directory ?? "",
     );
 
+    const sessionRow = el("div", "field");
+    const sessionLabel = el("label", "field-label", "SSH session");
+    const sessionMode = el("select", "auth-select");
+    sessionMode.id = "ssh-session-mode";
+    sessionLabel.htmlFor = sessionMode.id;
+    for (const [value, text] of [
+      ["tmux", "tmux 세션 유지"],
+      ["shell", "기본 SSH 셸"],
+    ] as const) {
+      const option = el("option", undefined, text);
+      option.value = value;
+      sessionMode.append(option);
+    }
+    sessionMode.value = existing?.ssh_session_mode ?? "tmux";
+    const sessionHint = el("div", "field-label ssh-session-hint");
+    sessionHint.id = "ssh-session-hint";
+    sessionMode.setAttribute("aria-describedby", sessionHint.id);
+    const updateSessionHint = (): void => {
+      sessionHint.textContent = sessionMode.value === "shell"
+        ? "홈에서 새 셸을 시작합니다. 작업은 연결 종료 후 복원되지 않습니다. 작업 폴더는 파일 패널에 적용됩니다."
+        : "tmux로 연결 종료 후에도 세션을 유지합니다.";
+      if (existing) sessionHint.textContent += " 변경은 새 pane부터 적용됩니다.";
+    };
+    updateSessionHint();
+    sessionMode.addEventListener("change", updateSessionHint);
+    sessionRow.append(sessionLabel, sessionMode, sessionHint);
+    form.append(sessionRow);
+
     // Auth selector: password OR key.
     const authRow = el("div", "field auth-method");
     const authLabel = el("label", "field-label", "Auth");
@@ -403,6 +431,7 @@ export class Sidebar {
             host: hostValue,
             port: Number.isFinite(portValue) && portValue > 0 ? portValue : 22,
             username: userValue,
+            sshSessionMode: sessionMode.value === "shell" ? "shell" : "tmux",
           }),
         );
         const authProvided =
@@ -419,6 +448,7 @@ export class Sidebar {
         port: Number.isFinite(portValue) && portValue > 0 ? portValue : 22,
         username: userValue,
         rootDirectory: rootDir.value,
+        sshSessionMode: sessionMode.value === "shell" ? "shell" : "tmux",
       });
       this.authByProject.set(project.id, auth);
       this.store.createProject(project);
@@ -697,6 +727,9 @@ export class Sidebar {
     input.addEventListener("blur", commit);
 
     block.append(form);
+    if (project.kind !== "local" && project.ssh_session_mode === "shell") {
+      block.append(el("div", "field-label ssh-session-hint", "기본 SSH 셸은 홈에서 시작합니다. 이 경로는 파일 패널에 적용됩니다."));
+    }
     return block;
   }
 
@@ -875,6 +908,7 @@ export class Sidebar {
         port: fresh.port || 22,
         username: fresh.username,
         auth,
+        persistent: fresh.ssh_session_mode !== "shell",
       },
       ...(fresh.root_directory ? { cwd: fresh.root_directory } : {}),
     };

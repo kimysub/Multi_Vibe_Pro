@@ -21,6 +21,7 @@ import {
   renameProject,
   duplicateProject,
   editProject,
+  reconcileArrangementIntoProject,
   addTodo,
   toggleTodo,
   deleteTodo,
@@ -42,6 +43,23 @@ function sampleProject(overrides: Partial<Project> = {}): Project {
     ...overrides,
   };
 }
+
+test("SSH shell mode survives create, edit, duplicate and layout reconciliation", () => {
+  const project = makeProject({
+    name: "Windows", host: "example.com", port: 22, username: "me",
+    rootDirectory: "/c/work", sshSessionMode: "shell",
+  });
+  assert.equal(project.ssh_session_mode, "shell");
+  const edited = editProject(project, { name: "Renamed", rootDirectory: "/c/next" });
+  assert.equal(edited.ssh_session_mode, "shell");
+  assert.equal(duplicateProject(edited).ssh_session_mode, "shell");
+  const restored = reconcileArrangementIntoProject(edited, { kind: "leaf", id: "pane-one" }, "pane-one");
+  assert.equal(restored.ssh_session_mode, "shell");
+  const tmux = editProject(edited, {
+    name: "Renamed", rootDirectory: "", sshSessionMode: "tmux",
+  });
+  assert.equal(tmux.ssh_session_mode, "tmux");
+});
 
 test("makeProject fills defaults and a fresh uuid", () => {
   const a = makeProject({ name: "", host: "h.example", port: 2200, username: "u", rootDirectory: "/srv" });

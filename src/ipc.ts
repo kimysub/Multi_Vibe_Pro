@@ -42,6 +42,8 @@ export interface Project {
    * Empty/absent for SSH projects.
    */
   shell?: string;
+  /** Absent in older catalogs, which retain tmux persistence. */
+  ssh_session_mode?: "shell" | "tmux";
   host: string;
   port: number;
   username: string;

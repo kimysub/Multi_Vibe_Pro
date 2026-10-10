@@ -58,6 +58,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ssh_session_mode_round_trips_as_shell_or_tmux() {
+        for mode in ["shell", "tmux"] {
+            let json = serde_json::json!({ "projects": [{
+                "id": "33333333-3333-3333-3333-333333333333",
+                "name": "Remote",
+                "ssh_session_mode": mode
+            }] });
+
+            let catalog: Catalog = serde_json::from_value(json).expect("deserialize mode");
+            let encoded = serde_json::to_value(&catalog).expect("serialize mode");
+
+            assert_eq!(encoded["projects"][0]["ssh_session_mode"], mode);
+            let restored: Catalog = serde_json::from_value(encoded).expect("restore mode");
+            assert_eq!(
+                serde_json::to_value(&restored).expect("serialize restored mode")["projects"][0]
+                    ["ssh_session_mode"],
+                mode
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_catalog_defaults_ssh_session_mode_to_tmux() {
+        let json = r#"{"projects":[{
+            "id":"33333333-3333-3333-3333-333333333333",
+            "name":"Legacy", "host":"host", "username":"user"
+        }]}"#;
+
+        let catalog: Catalog = serde_json::from_str(json).expect("deserialize legacy catalog");
+        let encoded = serde_json::to_value(&catalog).expect("serialize legacy catalog");
+
+        assert_eq!(encoded["projects"][0]["ssh_session_mode"], "tmux");
+    }
+
+    #[test]
+    fn unknown_ssh_session_mode_is_rejected() {
+        let json = serde_json::json!({ "projects": [{
+            "id": "33333333-3333-3333-3333-333333333333",
+            "name": "Remote", "ssh_session_mode": "exec"
+        }] });
+
+        assert!(serde_json::from_value::<Catalog>(json).is_err());
+    }
+
+    #[test]
     fn empty_catalog_round_trips() {
         let dir = std::env::temp_dir().join(format!("mvp-catalog-test-{}", std::process::id()));
         let path = dir.join("catalog.json");

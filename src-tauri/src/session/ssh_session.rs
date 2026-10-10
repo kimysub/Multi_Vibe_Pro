@@ -40,8 +40,8 @@ pub struct SshConfig {
     pub auth: AuthParams,
     pub cols: u16,
     pub rows: u16,
-    /// Project working directory used to `cd` before the tmux launch / shell
-    /// (`""` for none). Drives `tmux::launcher`'s `cd_prefix`.
+    /// Project working directory used to `cd` before a persistent tmux launch
+    /// (`""` for none). Plain shells start in the server's home directory.
     pub root_directory: String,
     /// Whether to wrap the shell in the transparent tmux persistence backend
     /// (`tmux new-session -A -s <tmux_id>`). When `false`, a plain interactive
@@ -108,14 +108,14 @@ impl SshSession {
 
         // Resolve the launch command (plan W5): an explicit override wins (tests
         // / one-shot exec); otherwise persistence requested → the transparent
-        // `tmux new-session -A -s <id>` wrapper; otherwise a plain shell (`None`
-        // unless a working dir requires a `cd` exec prefix).
+        // `tmux new-session -A -s <id>` wrapper; otherwise request a plain shell.
+        // A cwd exec prefix breaks servers with incompatible PTY+exec handling.
         let launch = launch_command.or_else(|| {
             if persistent {
                 let id = tmux_id.unwrap_or_else(|| launcher::make_tmux_id(&host));
                 Some(launcher::persistent_command(&id, &root_directory))
             } else {
-                launcher::plan(/*tmux_id*/ "", false, &root_directory, Some(false)).launch_command
+                None
             }
         });
 

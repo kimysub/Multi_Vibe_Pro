@@ -688,6 +688,7 @@ async fn persistent_session_sends_expected_tmux_command_for_fixed_id() {
     let pool = ConnectionPool::new();
 
     const FIXED_ID: &str = "demo-abc123";
+    const CWD: &str = "~/persistent project";
     // The fixture echoes the exec command back, so the persistent launch command
     // sent over the wire arrives on the channel verbatim.
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
@@ -698,7 +699,7 @@ async fn persistent_session_sends_expected_tmux_command_for_fixed_id() {
         auth: AuthParams::Key(Arc::new(client_key)),
         cols: 80,
         rows: 24,
-        root_directory: String::new(),
+        root_directory: CWD.into(),
         persistent: true,
         tmux_id: Some(FIXED_ID.to_string()),
         launch_command: None, // persistence planning must build the tmux wrapper
@@ -707,7 +708,7 @@ async fn persistent_session_sends_expected_tmux_command_for_fixed_id() {
         .await
         .expect("persistent session spawns");
 
-    let expected = launcher::persistent_command(FIXED_ID, "");
+    let expected = launcher::persistent_command(FIXED_ID, CWD);
     let seen = await_marker(&mut rx, &expected).await;
     assert!(
         seen.contains(&expected),
@@ -716,6 +717,103 @@ async fn persistent_session_sends_expected_tmux_command_for_fixed_id() {
     );
 
     session.close().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn plain_sessions_with_cwd_share_connection_and_keep_independent_io() {
+    let (client_key, _) = client_key_and_pem();
+    let fixture = test_fixture::start(authorized_for(&client_key)).await;
+    let tmp = TempStore::new();
+    let pool = ConnectionPool::new();
+    let key = Arc::new(client_key);
+    let mut panes = Vec::new();
+
+    // Both panes have a configured cwd. An exec would echo its launch command
+    // and close in this fixture; a shell stays open and echoes only our input.
+    for cwd in [r"C:\Users\tester\project", "~/second project"] {
+        let (tx, rx) = mpsc::unbounded_channel::<String>();
+        let config = SshConfig {
+            host: "127.0.0.1".into(),
+            port: fixture.port,
+            username: USER.into(),
+            auth: AuthParams::Key(key.clone()),
+            cols: 80,
+            rows: 24,
+            root_directory: cwd.into(),
+            persistent: false,
+            tmux_id: Some("unused-in-shell-mode".into()),
+            launch_command: None,
+        };
+        let session = SshSession::spawn_with_sink(config, &pool, tmp.shared(), decoding_sink(tx))
+            .await
+            .expect("plain pane spawns with a configured cwd");
+        panes.push((session, rx));
+    }
+
+    assert_eq!(
+        fixture.connection_count(),
+        1,
+        "panes must reuse one connection"
+    );
+    for ((session, rx), marker) in panes.iter_mut().zip(["FIRST_PANE\n", "SECOND_PANE\n"]) {
+        session.resize(132, 43).await.expect("resize plain pane");
+        session
+            .write(marker.as_bytes())
+            .await
+            .expect("write to plain pane");
+        assert_eq!(
+            await_marker(rx, marker).await,
+            marker,
+            "shell must echo only input"
+        );
+    }
+
+    panes[0].0.close().await;
+    let (sibling, rx) = &mut panes[1];
+    sibling.resize(90, 30).await.expect("resize surviving pane");
+    sibling
+        .write(b"SIBLING_ALIVE\n")
+        .await
+        .expect("write after sibling close");
+    assert_eq!(await_marker(rx, "SIBLING_ALIVE\n").await, "SIBLING_ALIVE\n");
+    sibling.close().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_launch_command_overrides_both_modes_with_cwd() {
+    let (client_key, _) = client_key_and_pem();
+    let fixture = test_fixture::start(authorized_for(&client_key)).await;
+    let tmp = TempStore::new();
+    let pool = ConnectionPool::new();
+    let key = Arc::new(client_key);
+
+    for persistent in [false, true] {
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let config = SshConfig {
+            host: "127.0.0.1".into(),
+            port: fixture.port,
+            username: USER.into(),
+            auth: AuthParams::Key(key.clone()),
+            cols: 80,
+            rows: 24,
+            root_directory: "~/configured cwd".into(),
+            persistent,
+            tmux_id: Some("unused-by-override".into()),
+            launch_command: Some("EXPLICIT_OVERRIDE".into()),
+        };
+
+        let session = SshSession::spawn_with_sink(config, &pool, tmp.shared(), decoding_sink(tx))
+            .await
+            .expect("explicit exec spawns");
+
+        assert_eq!(
+            await_marker(&mut rx, "EXPLICIT_OVERRIDE\n").await,
+            "EXPLICIT_OVERRIDE\n"
+        );
+        session.close().await;
+    }
     fixture.shutdown().await;
 }
 
