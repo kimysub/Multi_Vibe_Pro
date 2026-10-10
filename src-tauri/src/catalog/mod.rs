@@ -28,6 +28,35 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    pub fn app_path(app: &tauri::AppHandle) -> Result<PathBuf> {
+        #[cfg(target_os = "android")]
+        {
+            use tauri::Manager;
+            let path = app
+                .path()
+                .app_data_dir()?
+                .join("MultiVibePro")
+                .join("catalog.json");
+            Self::preserve_legacy_file(&Self::default_path(), &path)?;
+            Ok(path)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = app;
+            Ok(Self::default_path())
+        }
+    }
+
+    fn preserve_legacy_file(legacy: &Path, path: &Path) -> Result<()> {
+        if !path.try_exists()? && legacy.is_file() {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::copy(legacy, path)?;
+        }
+        Ok(())
+    }
+
     /// `%APPDATA%/MultiVibePro/catalog.json` on Windows; the platform data dir
     /// elsewhere (falls back to the temp dir if none is resolvable).
     pub fn default_path() -> PathBuf {
@@ -56,6 +85,26 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_catalog_migration_preserves_legacy_and_existing_destination() {
+        let dir = std::env::temp_dir().join(format!("mvp-catalog-migrate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let legacy = dir.join("legacy.json");
+        let destination = dir.join("private/catalog.json");
+        let original = br#"{"projects":[],"sidebar_collapsed":true}"#;
+        std::fs::write(&legacy, original).expect("legacy fixture");
+        Catalog::preserve_legacy_file(&legacy, &destination).expect("migrate");
+        assert_eq!(std::fs::read(&destination).expect("destination"), original);
+        assert_eq!(std::fs::read(&legacy).expect("legacy retained"), original);
+        std::fs::write(&destination, b"existing private catalog").expect("existing fixture");
+        Catalog::preserve_legacy_file(&legacy, &destination).expect("keep existing");
+        assert_eq!(
+            std::fs::read(destination).expect("existing retained"),
+            b"existing private catalog"
+        );
+        std::fs::remove_dir_all(dir).expect("remove test directory");
+    }
 
     #[test]
     fn ssh_session_mode_round_trips_as_shell_or_tmux() {

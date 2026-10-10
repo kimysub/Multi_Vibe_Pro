@@ -681,17 +681,17 @@ pub async fn vcs_git_pull(
 /// owns the project list; this just reads `catalog.json` from the OS data dir,
 /// returning an empty catalog when the file is missing/unreadable.
 #[tauri::command]
-pub fn load_catalog() -> Catalog {
-    Catalog::load(&Catalog::default_path())
+pub fn load_catalog(app: tauri::AppHandle) -> Result<Catalog, String> {
+    let path = Catalog::app_path(&app).map_err(|e| e.to_string())?;
+    Ok(Catalog::load(&path))
 }
 
 /// Persists the whole project catalog to `catalog.json`. The dataset is small, so
 /// the frontend saves the full catalog on every mutation (the Swift app's pattern).
 #[tauri::command]
-pub fn save_catalog(catalog: Catalog) -> Result<(), String> {
-    catalog
-        .save(&Catalog::default_path())
-        .map_err(|e| e.to_string())
+pub fn save_catalog(app: tauri::AppHandle, catalog: Catalog) -> Result<(), String> {
+    let path = Catalog::app_path(&app).map_err(|e| e.to_string())?;
+    catalog.save(&path).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
