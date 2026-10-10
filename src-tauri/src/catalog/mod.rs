@@ -1,6 +1,8 @@
 //! Local JSON catalog (replaces SwiftData; plan W7). One file under the OS data
 //! dir holds the project/session/pane-layout records. No cross-device sync in v1.
 
+mod storage;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -20,11 +22,40 @@ pub struct Catalog {
     /// frontend's default expanded state.
     #[serde(default)]
     pub sidebar_collapsed: Option<bool>,
+    #[serde(default)]
+    pub sidebar_width: Option<u32>,
+    #[serde(default)]
+    pub file_panel_width: Option<u32>,
+    #[serde(default)]
+    pub file_panel_visible: Option<bool>,
     /// App-wide (not per-project) WebGL terminal rendering. None/absent = the
     /// frontend's default ENABLED state; `Some(false)` is the user's escape
     /// hatch to the DOM renderer when the GPU path misbehaves.
     #[serde(default)]
     pub gpu_rendering: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogLoadFailure {
+    Corrupt,
+    Unreadable,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CatalogLoadResult {
+    Loaded { catalog: Catalog },
+    Missing { catalog: Catalog },
+    RecoveryRequired {
+        reason: CatalogLoadFailure,
+        catalog_path: String,
+    },
+}
+
+#[derive(Serialize)]
+pub struct CatalogSaveReport {
+    pub preserved_catalog_path: Option<String>,
 }
 
 impl Catalog {
@@ -60,25 +91,25 @@ impl Catalog {
     /// `%APPDATA%/MultiVibePro/catalog.json` on Windows; the platform data dir
     /// elsewhere (falls back to the temp dir if none is resolvable).
     pub fn default_path() -> PathBuf {
+        if let Some(path) = std::env::var_os("MULTI_VIBE_PRO_CATALOG_PATH") {
+            if !path.is_empty() {
+                return PathBuf::from(path);
+            }
+        }
         let base = dirs::data_dir().unwrap_or_else(std::env::temp_dir);
         base.join("MultiVibePro").join("catalog.json")
     }
 
-    /// Loads the catalog, or an empty one if the file is missing/unreadable.
-    pub fn load(path: &Path) -> Catalog {
-        std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    pub fn load(path: &Path) -> CatalogLoadResult {
+        storage::load(path)
     }
 
-    /// Persists the whole catalog (the dataset is small), creating the dir.
-    pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(path, serde_json::to_vec_pretty(self)?)?;
-        Ok(())
+    pub fn save(
+        &self,
+        path: &Path,
+        allow_recovery_overwrite: bool,
+    ) -> Result<CatalogSaveReport> {
+        storage::save(self, path, allow_recovery_overwrite)
     }
 }
 
@@ -156,8 +187,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mvp-catalog-test-{}", std::process::id()));
         let path = dir.join("catalog.json");
         let cat = Catalog::default();
-        cat.save(&path).expect("save");
-        let loaded = Catalog::load(&path);
+        cat.save(&path, false).expect("save");
+        let CatalogLoadResult::Loaded { catalog: loaded } = Catalog::load(&path) else {
+            panic!("saved catalog must load");
+        };
         assert_eq!(loaded.projects.len(), 0);
         assert_eq!(loaded.terminal_font, None);
         let _ = std::fs::remove_dir_all(&dir);
@@ -350,5 +383,26 @@ mod tests {
         let proj = &out["projects"][0];
         assert_eq!(proj["kind"], "local");
         assert_eq!(proj["shell"], "wsl");
+    }
+
+    #[test]
+    fn panel_preferences_round_trip_and_legacy_values_remain_optional() {
+        let with: Catalog = serde_json::from_str(
+            r#"{"projects":[],"sidebar_width":320,"file_panel_width":640,"file_panel_visible":true}"#,
+        )
+        .expect("deserialize panel preferences");
+        assert_eq!(with.sidebar_width, Some(320));
+        assert_eq!(with.file_panel_width, Some(640));
+        assert_eq!(with.file_panel_visible, Some(true));
+
+        let out = serde_json::to_value(&with).expect("serialize panel preferences");
+        assert_eq!(out["sidebar_width"], 320);
+        assert_eq!(out["file_panel_width"], 640);
+        assert_eq!(out["file_panel_visible"], true);
+
+        let legacy: Catalog = serde_json::from_str(r#"{"projects":[]}"#).expect("legacy catalog");
+        assert_eq!(legacy.sidebar_width, None);
+        assert_eq!(legacy.file_panel_width, None);
+        assert_eq!(legacy.file_panel_visible, None);
     }
 }

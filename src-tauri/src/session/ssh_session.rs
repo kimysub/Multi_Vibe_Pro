@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use base64::Engine;
 use russh::ChannelMsg;
 use tauri::ipc::Channel as IpcChannel;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::hostkey::known_hosts::KnownHostsStore;
 use crate::session::{Session, SessionEvent};
@@ -29,7 +29,15 @@ use crate::tmux::launcher;
 enum Cmd {
     Write(Vec<u8>),
     Resize { cols: u16, rows: u16 },
-    Close,
+    Close(oneshot::Sender<CloseResult>),
+}
+
+type CloseResult = Result<(), String>;
+
+enum CloseState {
+    Idle,
+    Closing(watch::Receiver<Option<CloseResult>>),
+    Closed,
 }
 
 /// Connection parameters for an SSH session.
@@ -60,6 +68,8 @@ pub struct SshConfig {
 /// `close()`-ing it tears the channel down.
 pub struct SshSession {
     tx: mpsc::Sender<Cmd>,
+    owner_completion: watch::Receiver<Option<CloseResult>>,
+    close_state: Arc<Mutex<CloseState>>,
 }
 
 impl SshSession {
@@ -135,12 +145,27 @@ impl SshSession {
         }
 
         let (tx, rx) = mpsc::channel::<Cmd>(256);
+        let (completed, completion) = watch::channel(None);
 
         // The single owning task for THIS channel. The russh `Handle` lives in the
         // pool's owning task, not here (plan W3 single-owner invariant).
-        tokio::spawn(drive(channel, rx, sink));
+        tokio::spawn(async move {
+            let result = drive(channel, rx, sink).await.map_err(|error| error.to_string());
+            drop(completed.send_replace(Some(result)));
+        });
 
-        Ok(Arc::new(SshSession { tx }))
+        Ok(Arc::new(SshSession::from_owner_channels(tx, completion)))
+    }
+
+    fn from_owner_channels(
+        tx: mpsc::Sender<Cmd>,
+        owner_completion: watch::Receiver<Option<CloseResult>>,
+    ) -> Self {
+        Self {
+            tx,
+            owner_completion,
+            close_state: Arc::new(Mutex::new(CloseState::Idle)),
+        }
     }
 }
 
@@ -163,6 +188,8 @@ const BATCH_QUIET: Duration = Duration::from_millis(1);
 /// terminal's input latency deserves a hard bound, not a probabilistic one.
 const BATCH_MAX_WALL: Duration = Duration::from_millis(8);
 
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// The owning task's event loop. Selects between inbound [`Cmd`]s and outbound
 /// russh channel messages; the only place THIS session's russh `Channel` is
 /// touched. The shared russh `Handle` is NOT held here (it lives in the pool's
@@ -179,12 +206,25 @@ async fn drive<F>(
     mut channel: russh::Channel<russh::client::Msg>,
     mut rx: mpsc::Receiver<Cmd>,
     sink: F,
-) where
+) -> anyhow::Result<()>
+where
     F: Fn(SessionEvent) + Send + 'static,
 {
     let mut exit_error: Option<String> = None;
-    loop {
+    // The main loop owns channel.wait(), so a close acknowledgement has to be
+    // answered from here; a nested wait loop would never receive it.
+    let mut pending_close: Option<oneshot::Sender<CloseResult>> = None;
+    let close_deadline = tokio::time::sleep(CLOSE_TIMEOUT);
+    tokio::pin!(close_deadline);
+    let result = loop {
         tokio::select! {
+            () = &mut close_deadline, if pending_close.is_some() => {
+                if let Some(reply) = pending_close.take() {
+                    let _ = reply.send(Err(
+                        "ssh channel close acknowledgement timed out".to_string(),
+                    ));
+                }
+            }
             msg = channel.wait() => {
                 match msg {
                     // stderr (ExtendedData, ext code 1) is interleaved into the
@@ -219,7 +259,15 @@ async fn drive<F>(
                                 }
                                 // Don't break yet — more Data may follow before EOF/Close.
                             }
-                            Some(Some(ChannelMsg::Eof)) | Some(Some(ChannelMsg::Close)) | Some(None) => break,
+                            Some(Some(ChannelMsg::Close)) => {
+                                if let Some(reply) = pending_close.take() {
+                                    let _ = reply.send(Ok(()));
+                                }
+                                break Ok(());
+                            }
+                            Some(None) => {
+                                break Err(anyhow::anyhow!("ssh transport ended before channel close"))
+                            }
                             Some(Some(_)) => {}
                         }
                     }
@@ -229,30 +277,134 @@ async fn drive<F>(
                         }
                         // Don't break yet — more Data may follow before EOF/Close.
                     }
-                    Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
+                    Some(ChannelMsg::Close) => {
+                        if let Some(reply) = pending_close.take() {
+                            let _ = reply.send(Ok(()));
+                        }
+                        break Ok(());
+                    }
+                    // A peer may answer a close with EOF and never send
+                    // CHANNEL_CLOSE; unrequested EOF is just output ending.
+                    Some(ChannelMsg::Eof) if pending_close.is_some() => {
+                        if let Some(reply) = pending_close.take() {
+                            let _ = reply.send(Ok(()));
+                        }
+                        break Ok(());
+                    }
+                    None => break Err(anyhow::anyhow!("ssh transport ended before channel close")),
                     _ => {}
                 }
             }
             cmd = rx.recv() => {
                 match cmd {
                     Some(Cmd::Write(bytes)) => {
-                        if channel.data(&bytes[..]).await.is_err() { break; }
+                        if let Err(error) = channel.data(&bytes[..]).await {
+                            break Err(error.into());
+                        }
                     }
                     Some(Cmd::Resize { cols, rows }) => {
                         let _ = channel.window_change(cols as u32, rows as u32, 0, 0).await;
                     }
-                    // Explicit close, or all senders dropped: tear the channel down.
-                    Some(Cmd::Close) | None => break,
+                    // An explicit close reports THIS attempt without ending the
+                    // owner on an acknowledgement failure. A later retry can
+                    // therefore issue a new observed close against the same
+                    // channel. Dropping all senders remains final teardown.
+                    Some(Cmd::Close(reply)) => {
+                        if let Some(superseded) = pending_close.replace(reply) {
+                            let _ = superseded.send(Err(
+                                "ssh close superseded by a newer attempt".to_string(),
+                            ));
+                        }
+                        // EOF first, then CLOSE — the order OpenSSH's client
+                        // uses. The remote sees stdin end and tears its own
+                        // side down, which is what produces the CHANNEL_CLOSE
+                        // this close is waiting for.
+                        let _ = channel.eof().await;
+                        if let Err(error) = channel.close().await {
+                            if let Some(reply) = pending_close.take() {
+                                let _ = reply.send(Err(error.to_string()));
+                            }
+                        } else {
+                            close_deadline
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + CLOSE_TIMEOUT);
+                        }
+                    }
+                    None => break close_channel(&mut channel).await,
                 }
             }
         }
+    };
+
+    sink(SessionEvent::Closed {
+        error: exit_error.or_else(|| result.as_ref().err().map(ToString::to_string)),
+    });
+    result
+}
+
+async fn close_channel(channel: &mut russh::Channel<russh::client::Msg>) -> anyhow::Result<()> {
+    tokio::time::timeout(CLOSE_TIMEOUT, async {
+        let _ = channel.eof().await;
+        channel.close().await?;
+        // A peer may answer a close with EOF instead of CHANNEL_CLOSE; both end
+        // this channel. A dropped stream is still reported as a failure.
+        loop {
+            match channel.wait().await {
+                Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) => return Ok(()),
+                None => anyhow::bail!("ssh transport ended before acknowledging channel close"),
+                Some(_) => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("ssh channel close acknowledgement timed out"))?
+}
+
+async fn close_attempt(
+    tx: mpsc::Sender<Cmd>,
+    mut owner_completion: watch::Receiver<Option<CloseResult>>,
+) -> CloseResult {
+    // Clones out of the watch Ref: holding it would keep the receiver borrowed
+    // across the select! arm and block the second wait_for.
+    async fn owner_result(
+        owner_completion: &mut watch::Receiver<Option<CloseResult>>,
+        context: &str,
+    ) -> CloseResult {
+        let settled = match owner_completion.wait_for(Option::is_some).await {
+            Ok(value) => value.clone(),
+            Err(error) => return Err(format!("{context}: {error}")),
+        };
+        settled.unwrap_or_else(|| Err(format!("{context}: owner completed without a result")))
     }
 
-    // Close only THIS channel — the shared connection (and any sibling panes on
-    // it) stays alive. The pool's owning task tears the `Handle` down when its
-    // last requester/channel is gone (plan W3 AC3/AC4).
-    let _ = channel.close().await;
-    sink(SessionEvent::Closed { error: exit_error });
+    enum Early {
+        Settled(CloseResult),
+        OwnerGone,
+    }
+
+    let (reply, receipt) = oneshot::channel();
+    let early = tokio::select! {
+        biased;
+        terminal = owner_result(&mut owner_completion, "ssh owner result unavailable") => {
+            Some(Early::Settled(terminal))
+        }
+        sent = tx.send(Cmd::Close(reply)) => sent.err().map(|_| Early::OwnerGone),
+    };
+    match early {
+        Some(Early::Settled(result)) => return result,
+        Some(Early::OwnerGone) => {
+            return owner_result(&mut owner_completion, "ssh owner ended without a close result")
+                .await;
+        }
+        None => {}
+    }
+
+    tokio::select! {
+        biased;
+        result = receipt => result
+            .map_err(|_| "ssh owner dropped the close receipt".to_string())?,
+        terminal = owner_result(&mut owner_completion, "ssh owner result unavailable") => terminal,
+    }
 }
 
 /// Unifies the SSH channel behind the transport seam. Every method forwards a
@@ -273,7 +425,49 @@ impl Session for SshSession {
             .map_err(|_| anyhow::anyhow!("ssh session closed"))
     }
 
-    async fn close(&self) {
-        let _ = self.tx.send(Cmd::Close).await;
+    async fn close(&self) -> anyhow::Result<()> {
+        let mut result = {
+            let mut state = match self.close_state.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            match &*state {
+                CloseState::Idle => {
+                    let (sender, receiver) = watch::channel(None);
+                    let follower = receiver.clone();
+                    *state = CloseState::Closing(receiver);
+                    let tx = self.tx.clone();
+                    let owner_completion = self.owner_completion.clone();
+                    let close_state = self.close_state.clone();
+                    tokio::spawn(async move {
+                        let result = close_attempt(tx, owner_completion).await;
+                        let mut state = match close_state.lock() {
+                            Ok(guard) => guard,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        *state = if result.is_ok() {
+                            CloseState::Closed
+                        } else {
+                            CloseState::Idle
+                        };
+                        let _ = sender.send(Some(result));
+                    });
+                    follower
+                }
+                CloseState::Closing(receiver) => receiver.clone(),
+                CloseState::Closed => return Ok(()),
+            }
+        };
+        let result = result
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|error| anyhow::anyhow!("ssh close result unavailable: {error}"))?
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("ssh close completed without a result"))?;
+        result.map_err(anyhow::Error::msg)
     }
 }
+
+#[cfg(test)]
+#[path = "ssh_close_tests.rs"]
+mod tests;

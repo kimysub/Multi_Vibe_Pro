@@ -13,6 +13,11 @@ import {
   RESERVED_CONTROL_COMBOS,
   findReservedCollisions,
   assertNoReservedCollisions,
+  CompositionGuard,
+  installPanelShortcuts,
+  installShortcuts,
+  panelShortcutLabel,
+  resolvePanelChord,
   resolveChord,
   type Chord,
 } from "../src/shortcuts.ts";
@@ -50,6 +55,52 @@ function ev(props: Partial<KeyboardEvent>): KeyboardEvent {
     metaKey: false,
     ...props,
   } as KeyboardEvent;
+}
+
+class ShortcutTarget extends EventTarget {
+  readonly nodeName: string;
+  readonly className: string;
+  readonly isContentEditable: boolean;
+  readonly classList: { readonly contains: (name: string) => boolean };
+
+  constructor(nodeName: string, classes: readonly string[] = [], isContentEditable = false) {
+    super();
+    this.nodeName = nodeName;
+    this.className = classes.join(" ");
+    this.isContentEditable = isContentEditable;
+    this.classList = { contains: (name) => classes.includes(name) };
+  }
+
+  closest(): null {
+    return null;
+  }
+}
+
+class ShortcutEvent extends Event {
+  readonly key: string;
+  readonly code: string;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly shiftKey: boolean;
+  readonly metaKey: boolean;
+  readonly isComposing = false;
+  readonly keyCode = 0;
+  readonly altGraph: boolean;
+
+  constructor(props: Partial<KeyboardEvent> & { readonly altGraph?: boolean }) {
+    super("keydown", { bubbles: true, cancelable: true });
+    this.key = props.key ?? "";
+    this.code = props.code ?? "";
+    this.ctrlKey = props.ctrlKey ?? false;
+    this.altKey = props.altKey ?? false;
+    this.shiftKey = props.shiftKey ?? false;
+    this.metaKey = props.metaKey ?? false;
+    this.altGraph = props.altGraph ?? false;
+  }
+
+  getModifierState(key: string): boolean {
+    return key === "AltGraph" && this.altGraph;
+  }
 }
 
 test("resolveChord maps the documented chords", () => {
@@ -148,4 +199,90 @@ test("IME composition guard: isComposing or keyCode 229 always resolves to null"
   );
   // Sanity: the same event WITHOUT the IME flag resolves normally.
   assert.equal(resolveChord(ev({ key: "c", ctrlKey: true, shiftKey: true })), "copy-selection");
+});
+
+test("panel chords use exact OS modifiers and code fallback only after they match", () => {
+  assert.equal(
+    resolvePanelChord(ev({ key: "b", code: "KeyB", ctrlKey: true, altKey: true }), "windows"),
+    "toggle-sidebar",
+  );
+  assert.equal(
+    resolvePanelChord(ev({ key: "∫", code: "KeyB", metaKey: true, altKey: true }), "macos"),
+    "toggle-sidebar",
+  );
+  assert.equal(
+    resolvePanelChord(ev({ key: "e", code: "KeyE", metaKey: true, altKey: true }), "macos"),
+    "toggle-files",
+  );
+  assert.equal(resolvePanelChord(ev({ key: "b", code: "KeyB", metaKey: true, altKey: true }), "windows"), null);
+  assert.equal(resolvePanelChord(ev({ key: "b", code: "KeyB", ctrlKey: true, altKey: true }), "macos"), null);
+  assert.equal(resolvePanelChord(ev({ key: "∫", code: "KeyB", altKey: true }), "macos"), null);
+  assert.equal(resolvePanelChord(ev({ key: "b", code: "KeyB", ctrlKey: true, altKey: true }), "other"), null);
+});
+
+test("legacy control and clipboard passthrough contracts stay unchanged", () => {
+  for (const key of ["b", "g", "[", "]", "\\", "c", "v"]) {
+    assert.equal(resolveChord(ev({ key, ctrlKey: true })), null, `Ctrl+${key}`);
+  }
+  assert.equal(resolveChord(ev({ key: "c", metaKey: true, shiftKey: true })), "copy-selection");
+  assert.equal(resolveChord(ev({ key: "v", metaKey: true, shiftKey: true })), "paste-clipboard");
+});
+
+test("AltGraph and extra modifiers never resolve app shortcuts", () => {
+  const altGraph = ev({ key: "d", code: "KeyD", ctrlKey: true, altKey: true });
+  Object.defineProperty(altGraph, "getModifierState", { value: (name: string) => name === "AltGraph" });
+  assert.equal(resolveChord(altGraph), null);
+  assert.equal(resolvePanelChord(altGraph, "windows"), null);
+  assert.equal(resolvePanelChord(ev({ key: "b", code: "KeyB", ctrlKey: true, altKey: true, shiftKey: true }), "windows"), null);
+  assert.equal(resolvePanelChord(ev({ key: "b", code: "KeyB", ctrlKey: true, altKey: true, metaKey: true }), "windows"), null);
+});
+
+test("installed shortcuts ignore editable and modal contexts but allow xterm textarea", () => {
+  const seen: string[] = [];
+  const input = new ShortcutTarget("INPUT");
+  const disposeInput = installShortcuts((action) => seen.push(action), input);
+  input.dispatchEvent(new ShortcutEvent({ key: "w", ctrlKey: true, altKey: true }));
+  disposeInput();
+
+  const modalSurface = new ShortcutTarget("DIV");
+  const disposeModal = installShortcuts((action) => seen.push(action), modalSurface, { isModalOpen: () => true });
+  modalSurface.dispatchEvent(new ShortcutEvent({ key: "d", ctrlKey: true, altKey: true }));
+  disposeModal();
+
+  const xterm = new ShortcutTarget("TEXTAREA", ["xterm-helper-textarea"]);
+  const disposeXterm = installShortcuts((action) => seen.push(action), xterm);
+  xterm.dispatchEvent(new ShortcutEvent({ key: "d", ctrlKey: true, altKey: true }));
+  disposeXterm();
+  assert.deepEqual(seen, ["split-horizontal"]);
+});
+
+test("panel shortcuts dispatch only through the shell-owned installer", () => {
+  const panels: string[] = [];
+  const target = new ShortcutTarget("DIV");
+  const dispose = installPanelShortcuts((action) => panels.push(action), target, {
+    platform: "windows",
+  });
+  target.dispatchEvent(new ShortcutEvent({ key: "b", code: "KeyB", ctrlKey: true, altKey: true }));
+  dispose();
+  assert.deepEqual(panels, ["toggle-sidebar"]);
+});
+
+test("panel tooltip labels come from the same injected platform mapping", () => {
+  assert.equal(panelShortcutLabel("toggle-sidebar", "windows"), "Ctrl+Alt+B");
+  assert.equal(panelShortcutLabel("toggle-files", "windows"), "Ctrl+Alt+E");
+  assert.equal(panelShortcutLabel("toggle-sidebar", "macos"), "Cmd+Option+B");
+  assert.equal(panelShortcutLabel("toggle-files", "macos"), "Cmd+Option+E");
+  assert.equal(panelShortcutLabel("toggle-files", "other"), null);
+});
+
+test("composition lifecycle suppresses in-flight keys and the immediate end Enter", () => {
+  const guard = new CompositionGuard();
+  guard.start();
+  guard.start();
+  assert.equal(guard.shouldSuppress(ev({ key: "Enter", timeStamp: 10 })), true);
+  guard.end(20);
+  assert.equal(guard.shouldSuppress(ev({ key: "Enter", timeStamp: 25 })), true);
+  assert.equal(guard.shouldSuppress(ev({ key: "Enter", timeStamp: 26 })), false);
+  guard.end(30);
+  assert.equal(guard.shouldSuppress(ev({ key: "Enter", timeStamp: 200 })), false);
 });

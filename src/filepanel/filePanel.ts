@@ -3,8 +3,8 @@
 // REDESIGN (lazygit feel): the old four-tab, one-view-at-a-time panel is replaced
 // by a single keyboard-driven screen that shows a navigable LIST and a LIVE main
 // view at once — moving the selection (↑↓ / j k) updates the diff/content/commit
-// view instantly, with no tab round-trips. Five sections, switched with Tab or the
-// number keys 1–5:
+// view instantly, with no tab round-trips. Five sections, switched with number
+// keys 1–5:
 //   1 Status   — staged + unstaged changes; the main view shows that file's diff
 //                (or content for an untracked file). space stages/unstages, c
 //                commits, d discards, a stages/unstages all.
@@ -26,6 +26,7 @@
 // vim is never intercepted); clicking into the panel hands it the keyboard.
 
 import type { PaneRouter } from "../router";
+import { CompositionGuard } from "../keyboard.ts";
 import {
   gitStatus,
   gitDiff,
@@ -65,6 +66,7 @@ import {
   type GitStashEntry,
 } from "./gitRefs";
 import { createReadOnlyEditor, createDiffEditor, type EditorHandle } from "./editor";
+import { installPanelResizer } from "../ui/panelResize";
 
 /** The active repo context for the focused pane (resolved by the caller). */
 export interface FileContext {
@@ -76,6 +78,11 @@ export interface FilePanelDeps {
   router: PaneRouter;
   /** Resolve the FileTarget for a session id, or null when there is no focused pane. */
   resolveContext: (sessionId: string | null) => FileContext | null;
+  initialWidth: number;
+  onResizeCommit: (width: number) => void;
+  onResizeFinish: () => void;
+  onRequestClose: () => void;
+  onRequestTerminalFocus: () => void;
 }
 
 type Section = "status" | "files" | "branches" | "commits" | "stash";
@@ -131,6 +138,7 @@ export class FilePanel {
   private readonly footerEl: HTMLElement;
   private readonly filterInput: HTMLInputElement;
   private readonly filterBar: HTMLElement;
+  private readonly filterComposition = new CompositionGuard();
   private readonly overlay: HTMLElement;
   private readonly emptyState: HTMLElement;
   private readonly body: HTMLElement;
@@ -172,6 +180,7 @@ export class FilePanel {
     this.deps = deps;
     this.root.classList.add("file-panel", "lazygit");
     this.root.tabIndex = 0;
+    this.root.style.width = `${deps.initialWidth}px`;
 
     // Header: branch summary + refresh + help.
     const header = el("div", "file-panel-header");
@@ -184,7 +193,12 @@ export class FilePanel {
     help.type = "button";
     help.title = "Keyboard help (?)";
     help.addEventListener("click", () => this.toggleHelp());
-    header.append(this.branchLabel, refresh, help);
+    const close = el("button", "file-panel-refresh file-panel-close", "Close");
+    close.type = "button";
+    close.title = "Close Files panel";
+    close.setAttribute("aria-label", "Close Files panel");
+    close.addEventListener("click", deps.onRequestClose);
+    header.append(this.branchLabel, refresh, help, close);
 
     // Section selector chips (1–5).
     this.sectionBar = el("div", "lg-sections");
@@ -206,6 +220,10 @@ export class FilePanel {
     this.filterInput = el("input", "lg-filter-input");
     this.filterInput.type = "text";
     this.filterInput.placeholder = "filter… (Esc to clear)";
+    this.filterInput.addEventListener("compositionstart", () => this.filterComposition.start());
+    this.filterInput.addEventListener("compositionend", (event) =>
+      this.filterComposition.end(event.timeStamp),
+    );
     this.filterInput.addEventListener("input", () => {
       this.filter = this.filterInput.value;
       this.selection[this.activeSection] = 0;
@@ -213,6 +231,13 @@ export class FilePanel {
       this.scheduleMain();
     });
     this.filterInput.addEventListener("keydown", (e) => {
+      if (this.filterComposition.shouldSuppress(e)) {
+        if (e.key === "Enter" && !this.filterComposition.isComposing(e)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
       if (e.key === "Escape" || e.key === "Enter") {
         e.preventDefault();
         e.stopPropagation(); // don't double-handle in the panel-root keydown
@@ -253,7 +278,18 @@ export class FilePanel {
 
     // A drag handle on the panel's left edge to resize it.
     const resizer = el("div", "lg-resizer");
-    this.installResizer(resizer);
+    resizer.setAttribute("aria-label", "Resize Files panel");
+    installPanelResizer(resizer, {
+      min: 300,
+      max: 1000,
+      direction: "left",
+      getWidth: () => this.root.getBoundingClientRect().width,
+      applyWidth: (width) => {
+        this.root.style.width = `${width}px`;
+      },
+      commitWidth: deps.onResizeCommit,
+      finishRepaint: deps.onResizeFinish,
+    });
 
     this.root.replaceChildren(resizer, header, this.body, this.overlay, this.emptyState);
 
@@ -785,10 +821,6 @@ export class FilePanel {
         e.preventDefault();
         this.move(-1);
         return;
-      case "Tab":
-        e.preventDefault();
-        this.cycleSection(e.shiftKey ? -1 : 1);
-        return;
       case "Enter":
         e.preventDefault();
         this.primaryAction();
@@ -819,13 +851,15 @@ export class FilePanel {
         this.toggleHelp();
         return;
       case "Escape":
-        e.preventDefault();
-        if (this.filter) {
+        if (!this.filterBar.hidden) {
+          e.preventDefault();
           this.closeFilter();
           this.renderList();
-        } else {
-          this.root.blur();
+          return;
         }
+        if (this.root.classList.contains("drawer-open")) return;
+        e.preventDefault();
+        this.deps.onRequestTerminalFocus();
         return;
       case "c":
         e.preventDefault();
@@ -880,12 +914,6 @@ export class FilePanel {
     this.selection[this.activeSection] = Math.max(0, Math.min(count - 1, cur + delta));
     this.renderList();
     this.scheduleMain();
-  }
-
-  private cycleSection(delta: number): void {
-    const i = SECTIONS.findIndex((s) => s.id === this.activeSection);
-    const next = SECTIONS[(i + delta + SECTIONS.length) % SECTIONS.length];
-    this.selectSection(next.id);
   }
 
   private primaryAction(): void {
@@ -1081,8 +1109,11 @@ export class FilePanel {
     const form = el("form", "lg-prompt");
     form.append(el("div", "lg-prompt-title", title));
     const input = el("input", "lg-prompt-input");
+    const composition = new CompositionGuard();
     input.type = "text";
     input.placeholder = placeholder;
+    input.addEventListener("compositionstart", () => composition.start());
+    input.addEventListener("compositionend", (event) => composition.end(event.timeStamp));
     const buttons = el("div", "lg-prompt-buttons");
     const ok = el("button", "lg-prompt-ok", "OK");
     ok.type = "submit";
@@ -1102,6 +1133,13 @@ export class FilePanel {
       onSubmit(value);
     });
     input.addEventListener("keydown", (e) => {
+      if (composition.shouldSuppress(e)) {
+        if (e.key === "Enter" && !composition.isComposing(e)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         this.closeOverlay();
@@ -1170,27 +1208,6 @@ export class FilePanel {
     delete this.overlay.dataset.kind;
   }
 
-  // ── Resizer ──────────────────────────────────────────────────────────────────
-
-  private installResizer(handle: HTMLElement): void {
-    handle.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
-      const startX = e.clientX;
-      const startW = this.root.getBoundingClientRect().width;
-      const onMove = (m: PointerEvent): void => {
-        // Panel grows as the pointer moves LEFT (it is the right-most column).
-        const w = Math.max(300, Math.min(1000, startW + (startX - m.clientX)));
-        this.root.style.width = `${w}px`;
-      };
-      const onUp = (): void => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-      };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-    });
-  }
-
   private resolveAgainstCwd(path: string): string {
     const ctx = this.context;
     if (!ctx) return path;
@@ -1225,7 +1242,6 @@ export class FilePanel {
 /** The keyboard reference shown by `?`. */
 const HELP: ReadonlyArray<[string, string]> = [
   ["j / k  ↑ / ↓", "move selection"],
-  ["Tab / ⇧Tab", "next / previous section"],
   ["1 … 5", "jump to Status / Files / Branches / Commits / Stash"],
   ["Enter", "open · descend · checkout · apply stash"],
   ["Backspace", "parent directory (Files)"],

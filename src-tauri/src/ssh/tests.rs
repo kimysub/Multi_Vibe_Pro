@@ -22,6 +22,9 @@ use crate::tmux::launcher;
 const USER: &str = "tester";
 const PASSWORD: &str = "s3cr3t-pass";
 
+#[path = "close_tests.rs"]
+mod close_tests;
+
 // --- temp store plumbing (mirrors the hostkey unit tests) ---
 
 fn unique_temp_path() -> std::path::PathBuf {
@@ -57,6 +60,7 @@ fn authorized_for(key: &PrivateKey) -> Authorized {
         username: USER.to_string(),
         password: PASSWORD.to_string(),
         reject_password: false,
+        exec_status: Some(0),
     }
 }
 
@@ -332,7 +336,7 @@ async fn session_exec_marker_round_trips_through_event_sink() {
         }
     }
 
-    session.close().await;
+    session.close().await.expect("close ssh session");
     fixture.shutdown().await;
     assert!(
         seen.contains("MVP_SSH_MARKER_OK"),
@@ -394,8 +398,8 @@ async fn session_interactive_echo_resize_and_close() {
     );
 
     // close() tears the session down cleanly (idempotent).
-    session.close().await;
-    session.close().await;
+    session.close().await.expect("first close succeeds");
+    session.close().await.expect("second close is idempotent");
     fixture.shutdown().await;
 }
 
@@ -522,7 +526,7 @@ async fn pool_closing_one_pane_leaves_sibling_alive() {
     assert_eq!(fixture.connection_count(), 1, "both panes share one connection");
 
     // Close B; A must remain usable (the connection is NOT torn down).
-    session_b.close().await;
+    session_b.close().await.expect("close sibling B");
 
     session_a.write(b"STILL_ALIVE_7\n").await.expect("write to A");
     let seen = await_marker(&mut rx_a, "STILL_ALIVE_7").await;
@@ -531,7 +535,7 @@ async fn pool_closing_one_pane_leaves_sibling_alive() {
         "sibling A must survive B's close, got: {seen:?}"
     );
 
-    session_a.close().await;
+    session_a.close().await.expect("close sibling A");
     fixture.shutdown().await;
 }
 
@@ -716,7 +720,7 @@ async fn persistent_session_sends_expected_tmux_command_for_fixed_id() {
          expected substring: {expected:?}\n got: {seen:?}"
     );
 
-    session.close().await;
+    session.close().await.expect("close ssh session");
     fixture.shutdown().await;
 }
 
@@ -769,7 +773,7 @@ async fn plain_sessions_with_cwd_share_connection_and_keep_independent_io() {
         );
     }
 
-    panes[0].0.close().await;
+    panes[0].0.close().await.expect("close first plain pane");
     let (sibling, rx) = &mut panes[1];
     sibling.resize(90, 30).await.expect("resize surviving pane");
     sibling
@@ -777,7 +781,7 @@ async fn plain_sessions_with_cwd_share_connection_and_keep_independent_io() {
         .await
         .expect("write after sibling close");
     assert_eq!(await_marker(rx, "SIBLING_ALIVE\n").await, "SIBLING_ALIVE\n");
-    sibling.close().await;
+    sibling.close().await.expect("close surviving plain pane");
     fixture.shutdown().await;
 }
 
@@ -812,7 +816,7 @@ async fn explicit_launch_command_overrides_both_modes_with_cwd() {
             await_marker(&mut rx, "EXPLICIT_OVERRIDE\n").await,
             "EXPLICIT_OVERRIDE\n"
         );
-        session.close().await;
+        session.close().await.expect("close explicit launch session");
     }
     fixture.shutdown().await;
 }
@@ -852,7 +856,7 @@ async fn plain_session_sends_no_tmux_wrapper() {
         "the plain path must send NO tmux wrapper, got: {seen:?}"
     );
 
-    session.close().await;
+    session.close().await.expect("close ssh session");
     fixture.shutdown().await;
 }
 
@@ -952,7 +956,7 @@ async fn session_output_flood_is_coalesced_and_intact() {
         N / 2
     );
 
-    session.close().await;
+    session.close().await.expect("close ssh session");
     fixture.shutdown().await;
 }
 
@@ -1042,7 +1046,7 @@ async fn real_sshd_vim_input_round_trips() {
         .write(format!("rm -f {marker_file}\n").as_bytes())
         .await
         .ok();
-    session.close().await;
+    session.close().await.expect("close ssh session");
 
     assert!(
         seen.contains("RESULT[HELLO_FROM_MVP_123]1337"),

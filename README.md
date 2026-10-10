@@ -52,6 +52,25 @@ cd src-tauri && cargo test  # Rust core: build + run the ported-logic + PTY test
 npm run tauri build         # produce a desktop bundle (NSIS installer on Windows — W8)
 ```
 
+### Regression tests
+
+```sh
+npm run test:unit           # TypeScript unit tests
+npm run test:ui             # isolated Chromium + Playwright WebKit UI fixtures
+npm run build               # frontend type-check and production bundle
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo build --manifest-path src-tauri/Cargo.toml
+```
+
+The browser suite uses an in-memory test catalog and test-owned IPC sessions. It never reads the user catalog. Browser Chromium/WebKit results do not replace native WebView2/WKWebView, PTY, SSH, DPI/Retina, or real IME checks; use the [Windows native checklist](tests/manual/windows-ui-regression/README.md) and [macOS native checklist](tests/manual/macos-ui-regression/README.md).
+
+### Panel shortcuts
+
+- Windows: `Ctrl+Alt+B` toggles Sidebar and `Ctrl+Alt+E` toggles Files.
+- macOS: `Cmd+Option+B` toggles Sidebar and `Cmd+Option+E` toggles Files.
+
+These combinations are reserved by Multi Vibe Pro and operate the local app UI, so they are not sent to a local shell or remote session. Bare terminal control keys such as `Ctrl+B`, `Ctrl+G`, `Ctrl+[`, and `Ctrl+\\` remain terminal input, and bare macOS Option input remains available for terminal characters.
+
 ## Project structure
 
 ```

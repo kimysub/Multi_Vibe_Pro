@@ -13,7 +13,7 @@ use serde::Deserialize;
 use tauri::ipc::Channel;
 use tauri::State;
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, CatalogLoadResult, CatalogSaveReport};
 use crate::session::local_session::LocalSession;
 use crate::session::ssh_session::{SshConfig, SshSession};
 use crate::session::{Session, SessionEvent};
@@ -158,10 +158,7 @@ pub async fn resize(
 
 #[tauri::command]
 pub async fn close(state: State<'_, AppState>, id: u32) -> Result<(), String> {
-    if let Some(session) = state.remove(id) {
-        session.close().await;
-    }
-    Ok(())
+    state.close(id).await.map_err(|error| error.to_string())
 }
 
 /// SSH coordinates + the tmux session to reap, sent by the frontend on a
@@ -177,26 +174,19 @@ pub struct ReapParams {
     pub tmux_id: String,
 }
 
-/// Best-effort reap of the server-side tmux session on an EXPLICIT close
+/// Observed reap of the server-side tmux session on an EXPLICIT close
 /// (plan W6 AC4, ≙ Swift `SessionReaper`). Detach-on-disconnect, kill-on-close
 /// (Architecture §4.10): a disconnect leaves the session alive for reconnect; the
-/// user closing the pane kills it so sessions don't pile up. Non-blocking and
-/// silent on failure — the spawn returns instantly and the reap fires off-side.
-/// A no-op for local shells (the frontend simply doesn't call this for them).
-/// Returns `Ok(())` even when credentials can't be parsed (a reap must never
-/// break the UI close path); a bad key is reported only so the frontend can log.
+/// user closing the pane kills it so sessions don't pile up. The command returns
+/// only after the kill command completes and surfaces authentication/transport errors.
 #[tauri::command]
 pub async fn reap_session(state: State<'_, AppState>, params: ReapParams) -> Result<(), String> {
     let auth = match params.auth {
         SshAuth::Password { password } => AuthParams::Password(password),
-        SshAuth::Key { pem, passphrase } => {
-            match crate::secrets::key_store::import_openssh_private_key(&pem, passphrase.as_deref()) {
-                Ok(key) => AuthParams::Key(key),
-                // Can't resolve credentials → best-effort: leave the session to be
-                // cleaned up later, never fail the close path.
-                Err(_) => return Ok(()),
-            }
-        }
+        SshAuth::Key { pem, passphrase } => AuthParams::Key(
+            crate::secrets::key_store::import_openssh_private_key(&pem, passphrase.as_deref())
+                .map_err(|error| error.to_string())?,
+        ),
     };
     let runner = crate::remote::command_runner::RemoteCommandRunner::new(
         params.host,
@@ -206,8 +196,9 @@ pub async fn reap_session(state: State<'_, AppState>, params: ReapParams) -> Res
         state.pool().clone(),
         state.known_hosts(),
     );
-    crate::remote::reaper::reap(runner, params.tmux_id);
-    Ok(())
+    crate::remote::reaper::reap(runner, params.tmux_id)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Resolves an [`SshSpawnParams`] auth block into [`AuthParams`], importing a PEM
@@ -678,10 +669,10 @@ pub async fn vcs_git_pull(
 }
 
 /// Loads the local project catalog (plan W7, ≙ the SwiftData store). The frontend
-/// owns the project list; this just reads `catalog.json` from the OS data dir,
-/// returning an empty catalog when the file is missing/unreadable.
+/// owns the project list; this reports missing and recovery-required states so
+/// the frontend cannot mistake corrupt or unreadable data for a blank catalog.
 #[tauri::command]
-pub fn load_catalog(app: tauri::AppHandle) -> Result<Catalog, String> {
+pub fn load_catalog(app: tauri::AppHandle) -> Result<CatalogLoadResult, String> {
     let path = Catalog::app_path(&app).map_err(|e| e.to_string())?;
     Ok(Catalog::load(&path))
 }
@@ -689,9 +680,15 @@ pub fn load_catalog(app: tauri::AppHandle) -> Result<Catalog, String> {
 /// Persists the whole project catalog to `catalog.json`. The dataset is small, so
 /// the frontend saves the full catalog on every mutation (the Swift app's pattern).
 #[tauri::command]
-pub fn save_catalog(app: tauri::AppHandle, catalog: Catalog) -> Result<(), String> {
+pub fn save_catalog(
+    app: tauri::AppHandle,
+    catalog: Catalog,
+    allow_recovery_overwrite: bool,
+) -> Result<CatalogSaveReport, String> {
     let path = Catalog::app_path(&app).map_err(|e| e.to_string())?;
-    catalog.save(&path).map_err(|e| e.to_string())
+    catalog
+        .save(&path, allow_recovery_overwrite)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

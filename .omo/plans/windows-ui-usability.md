@@ -139,6 +139,13 @@ Tauri는 Windows에서 WebView2, macOS에서 WKWebView를 사용한다. 따라�
 
 - [ ] 1. 세션 생성·종료 경합과 정리 예외를 안전하게 처리한다.
 
+  **미체크 사유(2026-09-20, SHA `30f2777`):** TS 측 lifecycle은 검증됐다 — `tests/paneLifecycle.test.ts` 포함
+  유닛 189/189, 브라우저 `tests/ui/lifecycle.spec.ts`·`close-lifecycle.spec.ts`가 chromium+webkit에서 통과.
+  Rust도 이제 로컬에서 실행된다(Rust 1.98.1 + MSVC Build Tools 설치 완료): `cargo test --lib` 166/166 통과.
+  SSH 종료 경로의 실제 결함 하나를 이 실행이 잡아냈다 — 클라이언트가 EOF 없이 CHANNEL_CLOSE만 보내
+  20초 타임아웃까지 대기했다. `30f2777`에서 EOF→CLOSE 순서로 고쳤고 SSH 스위트가 85초에서 5.3초로 줄었다.
+  남은 미실행은 실제 Windows PID 회수 확인과 macOS 완료 조건 전체다.
+
   **근거/파일:** `src/term/pane.ts:920–971,1266–1299,1427–1460`, `src/workstation.ts:465–485`, `src-tauri/src/session/{mod,local_session,ssh_session}.rs`, `src-tauri/src/{commands,state}.rs`. 주입 가능한 lifecycle 경계를 `src/term/lifecycle.ts`에 추출한다.
 
   **변경:** async spawn/reconnect 세대와 종료 의도를 관리한다. dispose 중/후 응답은 UI를 되살리지 않고 응답 ID를 회수한다. SSH는 spawn 완료와 reap 순서를 보장해 reap 이후 tmux가 재생성되지 않게 한다. 동일 ID close는 한 번만 진행한다. 이벤트 핸들러도 세대/폐기 상태를 확인한다. 렌더러 dispose 실패가 DOM·router·layout 저장을 중단하지 않도록 예외 경계를 분리한다. backend 결과는 사용자 알림 경로로 전달한다. 로컬 blocking close를 async worker에서 분리하고 실제 종료 오류를 반환한다. backend registry는 닫힘 진행/실패를 추적해 재시도할 세션 참조가 사라지지 않게 한다.
@@ -152,6 +159,11 @@ Tauri는 Windows에서 WebView2, macOS에서 WKWebView를 사용한다. 따라�
   **커밋 단위:** `fix: make pane teardown safe across spawn and dispose races` (자동 커밋은 하지 않음).
 
 - [ ] 2. 모든 패널 닫기 진입점의 UX와 마지막 패널 상태를 통일한다.
+
+  **미체크 사유(2026-09-19, SHA `c010e08`):** 브라우저 완료 기준은 전부 통과했다 — 세 진입점 동일 정책,
+  취소 시 불변, 마지막 패널 비활성+사유, 좁은 타일·ToDo 핀·재연결 배너 hit-test, double click까지
+  `tests/ui/close.spec.ts` 7건이 두 엔진에서 통과(double click 시 Cancel 포커스 상실은 `c010e08`에서 수정).
+  미실행은 "실제 Windows 확인창/Alt+Tab 포커스"와 macOS 완료 조건(WKWebView, Cmd+Tab, Quit detach 구분)이다.
 
   **근거/파일:** `src/workstation.ts:199–210,452–514`, `src/ui/toolbar.ts`, `src/styles.css:603–628`; 앱 내부 공통 dialog는 `src/ui/dialog.ts`로 추가한다.
 
@@ -167,6 +179,10 @@ Tauri는 Windows에서 WebView2, macOS에서 WKWebView를 사용한다. 따라�
 
 - [ ] 3. 좌우 표시·숨김을 공통 조작 영역에 배치하고 좁은 창을 지원한다.
 
+  **미체크 사유(2026-09-19, SHA `c010e08`):** 브라우저 완료 기준 통과 — 800×600/1024×768/1280×720 세 폭과
+  20회 토글 시 pane identity 보존을 `tests/ui/layout.spec.ts`가 두 엔진에서 확인. 미실행은 macOS 완료 조건
+  (WKWebView, Retina/외부 모니터, 전체 화면 진입·복귀)이다.
+
   **근거/파일:** `index.html:14–23`, `src/main.ts:224–242,285–326`, `src/ui/toolbar.ts`, `src/styles.css:41–83,188–225,526`, `src/filepanel/filePanel.ts` header. 상태·폭 계산은 `src/ui/shellLayout.ts`에 추출한다.
 
   **변경:** toolbar를 shell 전체 폭의 첫 행으로 옮기고 중앙과 좌우 패널을 다음 행, 상태줄을 마지막 행에 명시적으로 배치한다. 기존 터미널 DOM identity를 유지한다. 좌측에 `Sidebar`, 우측에 `Files` 토글을 표시하고 경계 버튼과 같은 상태 함수에 연결한다. `aria-expanded`/`aria-controls`를 동기화한다. 반응형은 Scope의 400px 규칙을 적용한다. Files drawer 내부에 항상 보이는 닫기 버튼을 둔다. 좁은 툴바의 덜 쓰는 글꼴/GPU는 More 메뉴로 옮기되 Sidebar/Files/Close 조작은 남긴다.
@@ -180,6 +196,12 @@ Tauri는 Windows에서 WebView2, macOS에서 WKWebView를 사용한다. 따라�
   **커밋 단위:** `feat: expose panel toggles and preserve controls in compact windows`.
 
 - [ ] 4. 패널 폭·표시 상태 저장과 드래그 종료 처리를 통합한다.
+
+  **미체크 사유(2026-09-19, SHA `c010e08`):** TS 측은 검증됐다 — `tests/catalogStore.test.ts`와
+  `tests/shellLayout.test.ts` 유닛 통과, 브라우저에서 pointercancel·lost capture 취소와 compact/wide
+  선호 폭 분리 통과. 그러나 이 항목의 검증 절차가 명시한
+  `cargo test --manifest-path src-tauri/Cargo.toml`(Rust catalog round-trip/default)이 미실행이다.
+  macOS 트랙패드/Retina 검증도 미실행.
 
   **근거/파일:** `src/main.ts:301–305,378–398`, `src/filepanel/filePanel.ts:1175–1191`, `src/ui/catalogStore.ts`, `src/ipc.ts` Catalog, `src-tauri/src/catalog/mod.rs`, `src/ui/repaint.ts`.
 
@@ -195,6 +217,11 @@ Tauri는 Windows에서 WebView2, macOS에서 WKWebView를 사용한다. 따라�
 
 - [ ] 5. 단축키 범위·IME·모달 포커스를 일관되게 만든다.
 
+  **미체크 사유(2026-09-19, SHA `c010e08`):** 합성 이벤트 수준은 통과했다 — `tests/shortcuts.test.ts` 유닛,
+  `tests/ui/input-accessibility.spec.ts`의 모달 차단·composition guard·메뉴 Esc 포커스 복원이 두 엔진에서 통과.
+  그러나 macOS 완료 조건이 "합성 키 이벤트만으로 실제 IME 검증을 대신하지 않는다"를 명시하며,
+  실제 한/영 IME와 Option/Dead key 검증이 미실행이다.
+
   **근거/파일:** `src/shortcuts.ts:79–99,182–202`, `src/workstation.ts` handleChord, `src/filepanel/filePanel.ts:215–221,755–872,1080–1169`, `src/ui/sidebar.ts:561–568,596`, `src/ui/dialog.ts`.
 
   **변경:** 새 panel-toggle 명령을 앱 UI 상태 소유자에 연결하고 terminal 명령과 구분한다. 모달/입력/편집기에서 pane 파괴·분할 명령을 가로채지 않는다. 한국어 조합(`isComposing`, 229, composition lifecycle) 동안 Enter 제출과 명령을 차단한다. 조합이 끝난 입력을 정상 제출할 수 있어야 한다. 파일 패널 Tab은 DOM 탐색에 돌려주고 섹션 이동은 숫자/명시된 별도 조합으로 제공한다. Esc는 overlay→filter→drawer→terminal 순서로 처리하며 터미널에서의 ESC는 가로채지 않는다. 프로젝트 이름 변경·삭제도 공통 비동기 dialog를 사용한다.
@@ -209,6 +236,11 @@ Tauri는 Windows에서 WebView2, macOS에서 WKWebView를 사용한다. 따라�
 
 - [ ] 6. 잘못된 안내·접근성·저장 실패 피드백을 정리한다.
 
+  **미체크 사유(2026-09-19, SHA `c010e08`):** 브라우저 접근성·저장 실패 경로는 통과했다 —
+  `tests/ui/accessibility.spec.ts`와 `tests/ui/persistence.spec.ts`가 두 엔진에서 통과하고,
+  메뉴 트리거 포커스 복원 결함(Delete 취소 경로)은 `c010e08`에서 수정됐다. 미실행은 카탈로그 원자적 교체·
+  손상 원본 보존의 Rust 경로(`cargo test`)와 실제 보조공학(Narrator/VoiceOver) 검증이다.
+
   **근거/파일:** `src/ui/toolbar.ts:15–20`, `src/ui/sidebar.ts:117–123,480–537,737–761`, `src/ui/statusBar.ts:30–41`, `src/ui/catalogStore.ts:147–150`, `src-tauri/src/catalog/mod.rs:38–52`, `src/ipc.ts`.
 
   **변경:** New pane의 부정확한 shortcut 표기를 제거한다. Zoom/Restore와 분할 방향을 명확히 표시한다. 폼 라벨과 입력을 연결하고, 메뉴의 이름·열림 상태·Esc·클릭 밖 닫힘·호출 버튼 포커스 복원을 추가한다. Sidebar 재렌더 후 입력값과 합리적인 초점을 복원한다. ToDo checkbox의 accessible name을 텍스트와 연결하고 I/O 진단을 버튼화한다. 저장 실패 상태와 재시도를 화면에 제공한다. 카탈로그 저장은 직렬화된 최신 스냅샷을 안전하게 교체하고, 손상 원본을 자동 덮어쓰지 않은 채 복구 안내를 표시한다.
@@ -222,6 +254,12 @@ Tauri는 Windows에서 WebView2, macOS에서 WKWebView를 사용한다. 따라�
   **커밋 단위:** `fix: clarify controls and surface recoverable UI persistence failures`.
 
 - [ ] 7. Windows·macOS UI 회귀 검증 경로와 재현 기록을 만든다.
+
+  **미체크 사유(2026-09-19, SHA `c010e08`):** 검증 경로 자체는 만들어졌고 동작한다 —
+  Playwright 86/86(chromium+webkit), 두 OS 수동 체크리스트
+  (`tests/manual/windows-ui-regression/README.md`, `tests/manual/macos-ui-regression/README.md`)와
+  `.github/workflows/ui-compatibility.yml`이 존재하고 일회용 프로파일로 카탈로그·known_hosts를 격리한다.
+  그러나 이 항목의 목적인 두 OS 실앱 회귀 검증이 한 번도 실행되지 않았다. CI는 push 시 최초 실행되며 push는 미승인.
 
   **근거/파일:** `tests/`의 기존 순수 테스트, `tests/manual/`, `RUNNING_ON_WINDOWS.md`, `README.md`, `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`. CI가 없으면 `.github/workflows/ui-compatibility.yml`을 새로 계획하고, 기존 workflow가 있으면 중복 없이 확장한다.
 
@@ -279,6 +317,16 @@ Tauri는 Windows에서 WebView2, macOS에서 WKWebView를 사용한다. 따라�
 계획 검토에서 발견한 종료 실패 표시, 단축키 소유권, 반응형 상태 전이, native QA 절차, lifecycle 테스트 경계, 명령 상태 전파의 6개 공백과 후속 macOS 호환성 요구를 위 세부 계약에 반영했다. 구현 완료 검토나 두 OS 실행 검증을 대신하는 검토는 아니다.
 
 ## Final verification wave
+
+> **2026-09-19, SHA `7a74997` 기준:** F1–F3 모두 미체크로 둔다. round 1 리뷰는 BLOCK이었다.
+> round 2는 서브에이전트 5개 레인으로 위임하지 못했다. 이 환경에서 서브에이전트가 실제로
+> 동작하지 않는다는 점을 도구 없이 답만 하는 최소 과제로 3회(상속 모델, `gpt-5.6-sol`,
+> `gpt-5.6-terra`) 검증했고 모두 출력 전에 `adapter_eof`로 종료했다. 대신 코드를 작성하지 않은
+> 조율 세션이 diff를 직접 읽어 리뷰했다: `.omo/evidence/windows-ui/review-round2-independent.md`.
+> round 1 블로커는 모두 해소됐고 그 과정에서 `dialog.ts`의 중복 mousedown 가드를 발견해 제거했다.
+> 프런트엔드는 실행된 증거가 있으나(유닛 189/189, 브라우저 86/86, build exit 0) Rust와 두 OS
+> 네이티브는 여전히 미실행이므로 완료 판정을 하지 않는다.
+> 상세 상태는 `.omo/start-work/windows-ui-review-status.json`.
 
 - [ ] F1. 요구사항·변경 범위 검토: U01–U12와 작업 1–7, 공통 macOS 호환성 계약을 대조하고 기능 중복·누락·불필요한 제품 변경·기존 지원 범위 축소를 확인한다. 근거: `.omo/evidence/windows-ui/f1-scope.md`.
 - [ ] F2. 자동 검사 검토: 같은 커밋의 Windows·macOS TS/브라우저/Rust/build 결과와 기존 skip·경고를 분리 기록하고 close 오류를 숨기는 경로가 남지 않았는지 확인한다. 근거: `.omo/evidence/windows-ui/f2-automated.md`.

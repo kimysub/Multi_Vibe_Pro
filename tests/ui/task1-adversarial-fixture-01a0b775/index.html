@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Task 1 lifecycle adversarial fixture</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Task 1 lifecycle adversarial fixture</h1>
+      <div id="controls" aria-label="Lifecycle controls">
+        <button id="start-delayed" type="button">Start delayed spawn</button>
+        <button id="close-before-resolve" type="button">Close before resolve</button>
+        <button id="resolve-spawn" type="button">Resolve spawn</button>
+        <button id="emit-output" type="button">Emit output after close</button>
+        <button id="duplicate-close" type="button">Duplicate close</button>
+        <button id="inject-dispose" type="button">Inject dispose exception</button>
+        <button id="start-error" type="button">Start error pane</button>
+        <button id="fail-close" type="button">Fail close</button>
+        <button id="retry-close" type="button">Retry close</button>
+        <button id="surviving-control" type="button">Surviving control</button>
+      </div>
+      <section id="panes" aria-label="Test panes"></section>
+      <output id="result" aria-live="polite"></output>
+    </main>
+    <script type="module" src="./fixture.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,30 @@
+# Active repair handoff — continue, do not restart
+
+User authorized implementation of the existing approved plan and all feasible checks, not a new planning interview. Work only in `C:/Users/magne/.codex/worktrees/9bfa/Multi_Vibe_Pro`, detached base `73d357f7f8b51a0946130c3545c334f18e07015f`. No commits/push/PR/merge/deploy or original-checkout writes. Root session `01a0b75a-1e61-7a82-a52d-196f10575459`. Root follows start-work orchestration: delegate product edits/QA; root owns .omo state and acceptance.
+
+All original implementation lanes delivered and were closed. The first five-lane final review found real defects; it is not approval. Details: `review-round-1.md`, evidence `review-code.md`, `review-security.md`, `review-context.md`, F1/F2/F3/runtime audit. All first review agents also closed. Required native proof is unavailable; do not repeatedly search/install or claim completion.
+
+## Active workers
+
+- Primary QA `01a0b75e-cf2c-7880-a7d6-1ba72fd0f369`: owns package/lock/dependency installation and shared browser harness/existing specs, but NO installs are currently needed/authorized by coordination. Harness corrections applied/frozen. No active ports. Waits product repair freeze before final suite. Existing `close.spec.ts` expects stable anchored target; can adapt to explicit dialog data target rather than opaque UUID visible text. New final run must be single-worker with test Vite artifact-ignore configuration. Prior stable product checks: unit189/189, build exit0, UI71 pass/9 fail of80 (pre-fix). Most UI failures are incorrect modal click, exited-session dialog expectation, WebKit OS modifiers; target identity was an actual product miss.
+- R1 frontend `01a0b7ad-128a-7083-a361-0249d978815a`: exclusive workstation/sidebar/main deletion callback, dialog.ts target metadata, README shortcut help, tests/manual/close-lifecycle-fixture.ts and NEW tests/ui/project-delete.spec.ts. Fix awaited project deletion retaining failure/retry and project/catalog until success; identify pinned pane and local process vs remote tmux consequence. Provide stable dialog target attribute (suggested data-target-session-id) and human-readable text; relay exact API to primary QA. Port41872 for targeted browser. Preserve existing20-pass fixture scenarios.
+- R2 storage `01a0b7ad-1b30-7162-af7a-2be3201ebd49`: exclusive Rust catalog/storage.rs and storage_tests.rs/mod.rs only as required. Failed .replace-backup restoration must become recovery-required; automatic later save cannot delete original. Explicit Preserve-and-retry must also preserve VALID restored JSON, not only corrupt bytes. Add meaningful failed-restore/automatic-save/fault-cleared tests; Rust unavailable, static/authored-test proof only.
+- R3 SSH/isolation `01a0b7ad-24de-72c1-a9b3-f2aa023efec3`: exclusive relevant Rust SSH/session/state/hostkey code plus both native checklists. Current cached watch terminal Err made every retry return old error; implement new observed retry at ownership boundary. NEVER reap tmux unconditionally from Session.close (also used for Quit/reconnect detach). Preserve separate run_checked explicit reaper versus legacy RemoteCommandRunner.run. Add isolated host-key override/profile and update native procedures so tests do not read/write real trust data. Existing native catalog override alone was insufficient.
+
+## Evidence and environment
+
+- Source+test manifest `.omo/evidence/windows-ui/implementation-manifest.json` is OLD fingerprint `3db1eb24d8ba28bcaf802f8de4b0d7a4669c56df43a3d32268fc47508425a558`,67 files. One manual helper drifted before repairs (`tests/manual/task1-frontend-qa.mjs` current hash7a215...060). Product repairs now invalidate it too. Regenerate after all sources/tests freeze.
+- Before this repair wave, actual-component lifecycle fixture20/20 (5scenarios×2engines×2repeats), shell14/14, AX/FilePanel6/6, bounds2/2 passed with cleanup receipts. They are historical pre-fix proof; rerun affected cases.
+- Windows lacks Rust/cargo/rustc, MSVC and Windows SDK. Bounded standard-location + official-network feasibility check recorded in00-rust-environment.md; no compiler/cache/system install occurred. No Mac, approved SSH test host, real IME/DPI/VoiceOver environment. All mandatory native rows remain UNEXECUTED. LSP biome absent and prior user declined installation; proceed with compiler/runtime checks, no LSP installation.
+- Browser/synthetic catalog tests do NOT prove actual filesystem preservation. CI definitions are NOT CI execution.
+- User data/session/catalog/truststore have not been used; fixtures only.
+
+## Next actions
+
+1. Continue coordinating R1/R2/R3, relay target/API decisions to QA, keep file ownership disjoint. Do not mark plan checkboxes from worker claims alone.
+2. Get product/test source freeze and cleanup receipts. Primary QA runs unit/build/all Chromium+WebKit UI with exact pass/fail/skip and fresh screenshots; meaningful failures loop to scoped workers.
+3. Recompute manifest including untracked implementation/test/config/doc files, exclude .omo/generated outputs. Current recipe SHA256 of sorted `path + NUL + raw-file-SHA256 + LF`. Bind review evidence to full base SHA plus current fingerprint.
+4. Run fresh five independent review contexts (goal,F2/F3/runtime,code,security,context) for final repaired snapshot. They must be leaf/read-only product. Prior reviewer final results are stale and cannot be reused without fresh delta review.
+5. Fix remaining feasible issues; preserve native limitations. Final Korean report must distinguish implemented/verified, blocked native checks, detached worktree and no Git publication. Do not announce total completion/macOS compatibility. Pause Boulder for external native validation only after feasible code/review/cleanup is finished, to avoid repeating an unavailable-environment loop.
+
+All transient servers known from completed lanes (41739,41867,41891,4187) were reported closed. New repair resources must be tracked and cleaned by their owners. No user approval question is pending.

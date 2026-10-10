@@ -1,0 +1,113 @@
+.app-dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 22px;
+  border: 1px solid #3f4652;
+  border-radius: 10px;
+  background: #171a20;
+  color: #f3f4f6;
+  box-shadow: 0 20px 55px rgb(0 0 0 / 55%);
+}
+
+.app-dialog::backdrop {
+  background: rgb(5 7 10 / 72%);
+}
+
+.app-dialog-title {
+  margin: 0;
+  font: 600 16px/1.35 system-ui, sans-serif;
+}
+
+.app-dialog-message {
+  margin: 10px 0 20px;
+  color: #c9ced8;
+  font: 400 13px/1.55 system-ui, sans-serif;
+}
+
+.app-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.app-dialog-input-label {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 20px;
+  color: #c9ced8;
+  font: 500 12px/1.4 system-ui, sans-serif;
+}
+
+.app-dialog-input {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid #4c5360;
+  border-radius: 6px;
+  background: #101319;
+  color: #f3f4f6;
+  font: 400 13px/1 system-ui, sans-serif;
+}
+
+.app-dialog-button {
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid #4c5360;
+  border-radius: 6px;
+  background: #252a33;
+  color: inherit;
+  font: 500 13px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.app-dialog-button:hover {
+  background: #303642;
+}
+
+.app-dialog-button-danger {
+  border-color: #b83b46;
+  background: #922f39;
+}
+
+.app-dialog-button-danger:hover {
+  background: #b23844;
+}
+
+.app-dialog-button:focus-visible,
+.app-dialog-input:focus-visible,
+.pane-close:focus-visible {
+  outline: 2px solid #8bbcff;
+  outline-offset: 2px;
+}
+
+.pane-close {
+  width: 28px;
+  height: 28px;
+  font-size: 14px;
+}
+
+.pane-close:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.pane-closing .xterm,
+.pane-close-error .xterm {
+  pointer-events: none;
+}
+
+.pane-close-status {
+  position: absolute;
+  inset: 0;
+  z-index: 14;
+  display: grid;
+  place-content: center;
+  gap: 8px;
+  padding: 24px;
+  background: rgb(17 20 25 / 88%);
+  color: #e5e7eb;
+  text-align: center;
+  font: 500 13px/1.4 system-ui, sans-serif;
+}
+
+.pane-close-status button {
+  justify-self: center;
+}
