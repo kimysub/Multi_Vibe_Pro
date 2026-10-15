@@ -1,0 +1,54 @@
+{
+  "capturedAt": "2026-09-19T02:56:17.231Z",
+  "worktree": "C:/Users/magne/.codex/worktrees/9bfa/Multi_Vibe_Pro",
+  "checks": [
+    {
+      "command": [
+        "git",
+        "diff",
+        "--check",
+        "--",
+        "src-tauri/src/remote/command_runner.rs",
+        "src-tauri/src/remote/reaper.rs",
+        "src-tauri/src/ssh/close_tests.rs"
+      ],
+      "exit": 0,
+      "stdout": "",
+      "stderr": "warning: in the working copy of 'src-tauri/src/remote/command_runner.rs', LF will be replaced by CRLF the next time Git touches it\nwarning: in the working copy of 'src-tauri/src/remote/reaper.rs', LF will be replaced by CRLF the next time Git touches it\n"
+    },
+    {
+      "command": [
+        "rg",
+        "-n",
+        "run_checked|runner.run\\(|self.runner.run\\(",
+        "src-tauri/src/remote",
+        "src-tauri/src/tmux/provisioner.rs",
+        "src-tauri/src/commands.rs",
+        "src-tauri/src/ssh/close_tests.rs"
+      ],
+      "exit": 0,
+      "stdout": "src-tauri/src/ssh/close_tests.rs:25:    let result = runner.run(\"PIN_OUTPUT\\r\\n\").await;\nsrc-tauri/src/ssh/close_tests.rs:33:    let result = runner.run(\"LEGACY_FAILURE_OUTPUT\").await;\nsrc-tauri/src/ssh/close_tests.rs:41:    let result = runner.run(\"LEGACY_MISSING_STATUS\").await;\nsrc-tauri/src/ssh/close_tests.rs:49:    let result = runner.run_checked(\"CHECKED_OUTPUT\").await;\nsrc-tauri/src/ssh/close_tests.rs:57:    let result = runner.run_checked(\"TAIL_AFTER_STATUS\").await;\nsrc-tauri/src/ssh/close_tests.rs:67:    let result = runner.run_checked(\"MISSING_STATUS\").await;\nsrc-tauri/src/ssh/close_tests.rs:84:    let result = runner.run(\"UNAUTHORIZED\").await;\nsrc-tauri/src/commands.rs:263:    runner.run(&command).await.map_err(|e| e.to_string())\r\nsrc-tauri/src/tmux/provisioner.rs:229:        Ok(parse_uname(&self.runner.run(UNAME_COMMAND).await?))\r\nsrc-tauri/src/tmux/provisioner.rs:234:        let out = self.runner.run(&availability_command(&self.remote_dir)).await?;\r\nsrc-tauri/src/tmux/provisioner.rs:263:        self.runner.run(&mkdir_command(&self.remote_dir)).await?;\r\nsrc-tauri/src/tmux/provisioner.rs:269:            let out = self.runner.run(&remote_hash_command(&self.remote_dir)).await?;\r\nsrc-tauri/src/tmux/provisioner.rs:273:                let _ = self.runner.run(&remove_command(&self.remote_dir)).await;\r\nsrc-tauri/src/tmux/provisioner.rs:281:        let out = self.runner.run(&version_command(&self.remote_dir)).await?;\r\nsrc-tauri/src/remote\\command_runner.rs:80:    pub async fn run_checked(&self, command: &str) -> anyhow::Result<String> {\nsrc-tauri/src/remote\\reaper.rs:16:    runner.run_checked(&command).await.map(|_| ())\n",
+      "stderr": ""
+    }
+  ],
+  "source": [
+    {
+      "path": "src-tauri/src/remote/command_runner.rs",
+      "bytes": 5730,
+      "sha256": "786a66837f86e7c085031e3a1fd434a8f2c9819851a0f8d25111cd99f6971b13"
+    },
+    {
+      "path": "src-tauri/src/remote/reaper.rs",
+      "bytes": 1642,
+      "sha256": "97f4e7b0ba022c83df518fef03ff4f8f56aa56417ffaec13baa1a9e3e36ceaec"
+    },
+    {
+      "path": "src-tauri/src/ssh/close_tests.rs",
+      "bytes": 3381,
+      "sha256": "b047eab0c9b6cef22ff5f3333beecbd7198ba609dd9a4e27039a14901dbceef4"
+    }
+  ],
+  "rustExecution": "UNEXECUTED: Cargo unavailable; no availability search repeated",
+  "manualQA": "UNEXECUTED: native Rust backend unavailable",
+  "cleanup": "No process, port, SSH fixture, PTY or user resource created in this follow-up."
+}

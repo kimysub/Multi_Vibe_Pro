@@ -25,3 +25,26 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Playwright test output (traces, videos, DOM dumps) - regenerate locally
+test-results/
+playwright-report/
+
+# omo orchestration artifacts: keep written reports, drop raw run dumps
+.omo/evidence/**/trace.zip
+.omo/evidence/**/*.webm
+.omo/evidence/**/attachments/
+.omo/evidence/**/*.html
+.omo/evidence/windows-ui/task1-frontend/
+.omo/evidence/windows-ui/task1-frontend-browser/
+.omo/evidence/windows-ui/browser-close/final/
+.omo/evidence/windows-ui/browser-close/startup-fixed/
+.omo/evidence/windows-ui/browser-close/verified/
+.omo/evidence/windows-ui/repair-project-delete-baseline/
+.omo/evidence/windows-ui/repair-project-delete-baseline-async-drop/
+.omo/evidence/windows-ui/repair-project-delete-debug/
+.omo/evidence/windows-ui/repair-project-delete-green-1/
+.omo/evidence/windows-ui/repair-project-delete-green-2/
+.omo/evidence/windows-ui/repair-project-delete-red/
+.omo/evidence/windows-ui/browser-close/run-1/
+.omo/evidence/windows-ui/browser-close/red-results/

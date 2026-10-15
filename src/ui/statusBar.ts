@@ -13,7 +13,7 @@ export class StatusBar {
   private readonly projectSeg: HTMLElement;
   private readonly kindSeg: HTMLElement;
   private readonly panesSeg: HTMLElement;
-  private readonly ioSeg: HTMLElement;
+  private readonly ioSeg: HTMLButtonElement;
 
   constructor(el: HTMLElement) {
     this.root = el;
@@ -27,8 +27,15 @@ export class StatusBar {
     this.panesSeg = document.createElement("span");
     this.panesSeg.className = "status-segment";
 
-    this.ioSeg = document.createElement("span");
+    this.ioSeg = document.createElement("button");
+    this.ioSeg.type = "button";
     this.ioSeg.className = "status-segment status-io";
+    this.ioSeg.setAttribute("aria-label", "Focused pane I/O diagnostics");
+    this.ioSeg.style.padding = "0";
+    this.ioSeg.style.border = "0";
+    this.ioSeg.style.background = "none";
+    this.ioSeg.style.color = "inherit";
+    this.ioSeg.style.font = "inherit";
     this.ioSeg.title =
       "Focused pane I/O — typed→backend / backend→screen bytes, ⌖ cursor " +
       "(⚠ = failed writes). Click: force repaint + copy diagnostics.";

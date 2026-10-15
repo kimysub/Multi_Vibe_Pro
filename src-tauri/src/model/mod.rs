@@ -28,6 +28,14 @@ pub struct ToDoItem {
     pub done: bool,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SshSessionMode {
+    Shell,
+    #[default]
+    Tmux,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: Uuid,
@@ -53,6 +61,8 @@ pub struct Project {
     pub username: String,
     #[serde(default)]
     pub root_directory: String,
+    #[serde(default)]
+    pub ssh_session_mode: SshSessionMode,
     #[serde(default)]
     pub sessions: Vec<SessionConfig>,
     /// Persisted pane tiling (the ported `PaneLayout`); `None` until first split.

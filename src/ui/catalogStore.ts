@@ -6,8 +6,13 @@
 // projectMutations.ts (unit-testable, no I/O); this file wraps them with the
 // graceful, never-throwing saveCatalog persistence.
 
-import { Catalog, Project, saveCatalog } from "../ipc";
-import { addProject, replaceProject, removeProject, moveProject } from "./projectMutations";
+import { catalogLoadRecovery, saveCatalog } from "../ipc.ts";
+import type { Catalog, Project } from "../ipc.ts";
+import { addProject, replaceProject, removeProject, moveProject } from "./projectMutations.ts";
+import { CatalogPersistence } from "./persistenceNotice.ts";
+import type { CatalogPersistenceOptions, PersistenceState } from "./persistenceNotice.ts";
+
+export type { PersistenceState } from "./persistenceNotice.ts";
 
 export {
   makeProject,
@@ -27,8 +32,24 @@ export {
   toggleTodo,
   deleteTodo,
   projectTodos,
-} from "./projectMutations";
-export type { NewConnectionInput, NewLocalInput, ProjectEdits } from "./projectMutations";
+} from "./projectMutations.ts";
+export type { NewConnectionInput, NewLocalInput, ProjectEdits } from "./projectMutations.ts";
+
+const SIDEBAR_WIDTH_DEFAULT = 280;
+const SIDEBAR_WIDTH_MIN = 200;
+const SIDEBAR_WIDTH_MAX = 560;
+const FILE_PANEL_WIDTH_DEFAULT = 460;
+const FILE_PANEL_WIDTH_MIN = 300;
+const FILE_PANEL_WIDTH_MAX = 1000;
+
+export type CatalogStoreOptions = Omit<CatalogPersistenceOptions, "save"> & {
+  readonly save?: CatalogPersistenceOptions["save"];
+};
+
+function clampWidth(value: number | null | undefined, fallback: number, min: number, max: number): number {
+  if (value === null || value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
 
 /**
  * Mutable holder for the loaded catalog + the currently-selected project.
@@ -38,11 +59,22 @@ export type { NewConnectionInput, NewLocalInput, ProjectEdits } from "./projectM
 export class CatalogStore {
   private catalog: Catalog;
   private selectedId: string | null;
+  private readonly persistence: CatalogPersistence;
 
-  constructor(catalog: Catalog, selectedId: string | null = null) {
+  constructor(
+    catalog: Catalog,
+    selectedId: string | null = null,
+    options: CatalogStoreOptions = {},
+  ) {
     this.catalog = catalog;
     this.selectedId =
       selectedId ?? (catalog.projects.length > 0 ? catalog.projects[0].id : null);
+    this.persistence = new CatalogPersistence({
+      save: options.save ?? ((snapshot, allowRecoveryOverwrite) =>
+        saveCatalog(snapshot, allowRecoveryOverwrite)),
+      now: options.now,
+      recovery: options.recovery ?? catalogLoadRecovery() ?? undefined,
+    });
   }
 
   get projects(): Project[] {
@@ -86,6 +118,70 @@ export class CatalogStore {
   setSidebarCollapsed(collapsed: boolean): void {
     this.catalog = { ...this.catalog, sidebar_collapsed: collapsed };
     this.save();
+  }
+
+  get sidebarWidth(): number {
+    return clampWidth(
+      this.catalog.sidebar_width,
+      SIDEBAR_WIDTH_DEFAULT,
+      SIDEBAR_WIDTH_MIN,
+      SIDEBAR_WIDTH_MAX,
+    );
+  }
+
+  setSidebarWidth(width: number): void {
+    this.catalog = {
+      ...this.catalog,
+      sidebar_width: clampWidth(width, SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX),
+    };
+    this.save();
+  }
+
+  get filePanelWidth(): number {
+    return clampWidth(
+      this.catalog.file_panel_width,
+      FILE_PANEL_WIDTH_DEFAULT,
+      FILE_PANEL_WIDTH_MIN,
+      FILE_PANEL_WIDTH_MAX,
+    );
+  }
+
+  setFilePanelWidth(width: number): void {
+    this.catalog = {
+      ...this.catalog,
+      file_panel_width: clampWidth(
+        width,
+        FILE_PANEL_WIDTH_DEFAULT,
+        FILE_PANEL_WIDTH_MIN,
+        FILE_PANEL_WIDTH_MAX,
+      ),
+    };
+    this.save();
+  }
+
+  get filePanelVisible(): boolean {
+    return this.catalog.file_panel_visible ?? false;
+  }
+
+  setFilePanelVisible(visible: boolean): void {
+    this.catalog = { ...this.catalog, file_panel_visible: visible };
+    this.save();
+  }
+
+  get persistenceState(): PersistenceState {
+    return this.persistence.state;
+  }
+
+  subscribePersistence(listener: (state: PersistenceState) => void): () => void {
+    return this.persistence.subscribe(listener);
+  }
+
+  retryPersistence(): void {
+    this.persistence.retry(this.catalog);
+  }
+
+  whenPersistenceSettled(): Promise<void> {
+    return this.persistence.whenSettled();
   }
 
   /** The persisted WebGL-rendering state. Defaults to ENABLED — an absent key
@@ -143,10 +239,7 @@ export class CatalogStore {
     return next;
   }
 
-  /** Best-effort persistence (no-op without the Tauri backend). */
   private save(): void {
-    void saveCatalog(this.catalog).catch((err) => {
-      console.warn("save_catalog failed (continuing in-memory):", err);
-    });
+    this.persistence.requestSave(this.catalog);
   }
 }

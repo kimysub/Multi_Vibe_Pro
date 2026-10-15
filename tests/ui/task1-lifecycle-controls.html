@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Task 1 lifecycle controls</title>
+  </head>
+  <body style="display: block; overflow: auto; padding: 16px">
+    <h1 style="font-size: 20px">Task 1 lifecycle controls</h1>
+    <p>Real Workstation / Pane / xterm with a synthetic, test-owned backend.</p>
+    <nav aria-label="Lifecycle scenario controls" style="display: flex; flex-wrap: wrap; gap: 8px">
+      <button type="button" data-start-scenario="delayed">Start delayed spawn</button>
+      <button type="button" data-start-scenario="duplicate">Start duplicate close</button>
+      <button type="button" data-start-scenario="close-error">Start close failure</button>
+      <button type="button" data-start-scenario="reap-error">Start reap failure</button>
+      <button type="button" data-start-scenario="renderer-error">Start renderer dispose failure</button>
+      <button type="button" id="resolve-spawn">Resolve delayed spawn</button>
+      <button type="button" id="resolve-close">Resolve delayed close</button>
+      <button type="button" id="emit-late">Emit post-close events</button>
+      <button type="button" id="cleanup-fixture">Cleanup fixture</button>
+    </nav>
+    <p id="control-status" role="status">Ready</p>
+    <main id="fixture-workstation" style="position: relative; height: 360px; margin: 16px 0"></main>
+    <pre id="fixture-snapshot" aria-label="Observed lifecycle state" style="white-space: pre-wrap"></pre>
+    <script type="module" src="./task1-lifecycle-controls.ts"></script>
+  </body>
+</html>

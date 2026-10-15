@@ -3,23 +3,28 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="stylesheet" href="/src/styles.css" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>Multi Vibe Pro</title>
     <script type="module" src="/src/main.ts" defer></script>
   </head>
 
   <body>
-    <!-- 3-region shell (plan W9-1): LEFT sidebar | CENTER (toolbar + tiling) |
-         RIGHT collapsible file panel (placeholder, filled by a later agent). -->
     <div id="shell">
+      <div id="toolbar"></div>
       <aside id="sidebar"></aside>
-      <button id="sidebar-toggle" class="sidebar-toggle" type="button" aria-label="Toggle sidebar"></button>
-      <div id="sidebar-resizer" class="sidebar-resizer"></div>
+      <button
+        id="sidebar-toggle"
+        class="sidebar-toggle"
+        type="button"
+        aria-label="Toggle Sidebar"
+        aria-controls="sidebar"
+      ></button>
+      <div id="sidebar-resizer" class="sidebar-resizer" aria-label="Resize Sidebar"></div>
       <main id="center">
-        <div id="toolbar"></div>
         <div id="terminal"></div>
       </main>
       <aside id="file-panel" hidden></aside>
+      <button id="drawer-backdrop" class="drawer-backdrop" type="button" hidden aria-label="Close panel"></button>
       <div id="status-bar"></div>
     </div>
   </body>

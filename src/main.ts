@@ -11,6 +11,11 @@ import { clipboardWriteText } from "./ipc";
 import { FilePanel, type FileContext } from "./filepanel/filePanel";
 import { StatusBar } from "./ui/statusBar";
 import { createRepaintScheduler } from "./ui/repaint";
+import { createShellController, type ShellController } from "./ui/shellController";
+import { installPanelShortcuts, panelShortcutLabel } from "./shortcuts";
+import { mountPersistenceNotice } from "./ui/persistenceNotice";
+import { mountMobileToolbar } from "./ui/mobileToolbar";
+import { installMobileViewport } from "./ui/mobileViewport";
 
 // Bootstrap the workstation UI shell (plan W9). The 3-region layout (LEFT
 // sidebar | CENTER toolbar+tiling | RIGHT file-panel placeholder) renders from
@@ -48,6 +53,7 @@ async function boot(): Promise<void> {
   const shellEl = document.getElementById("shell");
   const sidebarToggle = document.getElementById("sidebar-toggle");
   const sidebarResizer = document.getElementById("sidebar-resizer");
+  const drawerBackdrop = document.getElementById("drawer-backdrop");
   if (
     !center ||
     !toolbarEl ||
@@ -56,11 +62,13 @@ async function boot(): Promise<void> {
     !statusBarEl ||
     !shellEl ||
     !sidebarToggle ||
-    !sidebarResizer
+    !sidebarResizer ||
+    !(drawerBackdrop instanceof HTMLButtonElement)
   )
     return;
 
   const statusBar = new StatusBar(statusBarEl);
+  installMobileViewport(shellEl);
 
   // Load the catalog and the bundled terminal font together: xterm measures its
   // cell metrics when the first pane opens, so the D2Coding faces must be ready
@@ -74,6 +82,7 @@ async function boot(): Promise<void> {
   // (the old dual currentCatalog/currentProject mirror + a separate sidebar copy
   // is gone).
   const store = new CatalogStore(catalog, project.id);
+  mountPersistenceNotice(statusBarEl, store);
 
   const router = new PaneRouter();
 
@@ -135,8 +144,24 @@ async function boot(): Promise<void> {
     layout,
   );
 
-  // The visible toolbar routes through the SAME commands the chords use.
-  mountToolbar(toolbarEl, workstation);
+  let shellController: ShellController | null = null;
+  const toolbar = mountToolbar(toolbarEl, workstation, {
+    onToggleSidebar: () => shellController?.toggleSidebar(toolbar.sidebarToggle),
+    onToggleFiles: () => shellController?.toggleFiles(toolbar.filesToggle),
+  });
+  toolbar.updateCommandState(workstation.commandState);
+  workstation.subscribeCommandState(toolbar.updateCommandState);
+  if (center.parentElement) {
+    const syncMobileKeys = mountMobileToolbar(center.parentElement, () =>
+      workstation.paneFor(router.focusedSessionId),
+    );
+    let previousPaneId: string | null = null;
+    router.onFocusChange((id) => {
+      workstation.paneFor(previousPaneId)?.resetMobileModifiers();
+      previousPaneId = id;
+      syncMobileKeys();
+    });
+  }
 
   // The left sidebar drives projects + ToDos and asks the workstation to switch
   // projects. It SHARES the single CatalogStore above (selecting the restored
@@ -179,9 +204,6 @@ async function boot(): Promise<void> {
     }
     return { target: { kind: "local", cwd } };
   };
-  const filePanel = new FilePanel(filePanelEl, { router, resolveContext });
-  void filePanel; // retained by the focus subscription; no further calls needed
-
   // ── Shell-geometry repaint ────────────────────────────────────────────────
   // Every change to the shell's column geometry (sidebar collapse/expand, the
   // end of a resizer drag, the file-panel toggle) resizes every pane's xterm
@@ -221,25 +243,44 @@ async function boot(): Promise<void> {
     },
   );
 
-  // A toolbar toggle to show/hide the right panel (hidden by default). Flipping
-  // the `<aside hidden>` attribute never touches the center tiling, so panes keep
-  // their identity (no reconnect) — only the grid's third column collapses.
-  const toggle = document.createElement("button");
-  toggle.type = "button";
-  toggle.className = "toolbar-button file-panel-toggle";
-  toggle.textContent = "Files";
-  const syncToggle = (): void => {
-    const open = !filePanelEl.hidden;
-    toggle.classList.toggle("active", open);
-    toggle.title = open ? "Hide files & git panel" : "Show files & git panel";
-  };
-  toggle.addEventListener("click", () => {
-    filePanelEl.hidden = !filePanelEl.hidden;
-    syncToggle();
-    scheduleShellRepaint.schedule();
+  shellController = createShellController({
+    shell: shellEl,
+    sidebar: sidebarEl,
+    filePanel: filePanelEl,
+    backdrop: drawerBackdrop,
+    boundaryToggle: sidebarToggle as HTMLButtonElement,
+    sidebarResizer,
+    toolbarSidebarToggle: toolbar.sidebarToggle,
+    toolbarFilesToggle: toolbar.filesToggle,
+    sidebarCollapsed: store.sidebarCollapsed,
+    sidebarWidth: store.sidebarWidth,
+    filePanelVisible: store.filePanelVisible,
+    filePanelWidth: store.filePanelWidth,
+    persistSidebarCollapsed: (collapsed) => store.setSidebarCollapsed(collapsed),
+    persistSidebarWidth: (width) => store.setSidebarWidth(width),
+    persistFilePanelVisible: (visible) => store.setFilePanelVisible(visible),
+    repaint: () => scheduleShellRepaint.schedule(),
+    sidebarShortcutLabel: panelShortcutLabel("toggle-sidebar"),
+    filesShortcutLabel: panelShortcutLabel("toggle-files"),
   });
-  syncToggle();
-  toolbarEl.append(toggle);
+  installPanelShortcuts((action) => {
+    if (action === "toggle-sidebar") shellController?.toggleSidebar(toolbar.sidebarToggle);
+    else shellController?.toggleFiles(toolbar.filesToggle);
+  });
+
+  const filePanel = new FilePanel(filePanelEl, {
+    router,
+    resolveContext,
+    initialWidth: store.filePanelWidth,
+    onResizeCommit: (width) => {
+      store.setFilePanelWidth(width);
+      shellController?.setFilePanelWidth(width);
+    },
+    onResizeFinish: () => scheduleShellRepaint.schedule(),
+    onRequestClose: () => shellController?.closeFilePanel(),
+    onRequestTerminalFocus: () => workstation.paneFor(router.focusedSessionId)?.focus(),
+  });
+  void filePanel;
 
   // ── GPU rendering escape hatch ────────────────────────────────────────────
   // A user-flippable switch between the WebGL renderer (default) and xterm's DOM
@@ -280,50 +321,7 @@ async function boot(): Promise<void> {
     workstation.setWebglEnabled(next);
   });
   syncGpuToggle();
-  toolbarEl.append(gpuToggle);
-
-  // A shell-level toggle to collapse/expand the LEFT sidebar. Setting the
-  // --sidebar-width custom property drives the #shell grid column (styles.css);
-  // the toggle button's own label mirrors the current state. Persisted via the
-  // CatalogStore so the choice survives a reload, mirroring the terminalFont
-  // get/set pattern.
-  //
-  // COLLAPSE IS WIDTH-ZERO, NOT `hidden`/`display:none` (changed 2026-08-15).
-  // The aside now keeps its box, its grid slot, and its compositing layer, and
-  // merely shrinks to an invisible, un-hittable 0px column (`.collapsed`,
-  // styles.css). `hidden` was the third distinct bug in this one toggle: it
-  // dropped the FIRST grid child out of auto-placement (fixed 2026-08-03 by
-  // pinning grid-column, which is still there as an independent second layer),
-  // and it tears a region's box down and rebuilds it — the leading suspect for
-  // the whole WebView2 window, toolbar and status bar included, going black.
-  // aria-hidden carries the semantics that `hidden` used to.
-  //
-  // Tracks the user's chosen expanded width across a collapse/expand cycle
-  // (dragging the resizer updates this so re-expanding doesn't snap back to
-  // the 280px default). Not persisted across restarts, mirroring the file
-  // panel's own width, which also resets to its CSS default each launch.
-  let expandedSidebarWidth = 280;
-  const applySidebarCollapsed = (collapsed: boolean): void => {
-    shellEl.style.setProperty("--sidebar-width", collapsed ? "0px" : `${expandedSidebarWidth}px`);
-    sidebarEl.classList.toggle("collapsed", collapsed);
-    sidebarEl.setAttribute("aria-hidden", String(collapsed));
-    // The drag handle stays in the DOM but goes inert (pointer-events:none) —
-    // same no-teardown rule as the aside itself.
-    sidebarResizer.classList.toggle("collapsed", collapsed);
-    sidebarToggle.textContent = collapsed ? "›" : "‹";
-    sidebarToggle.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
-    scheduleShellRepaint.schedule();
-  };
-  // The one path both the user's click and the debug stress loop below go
-  // through, so what the repro exercises is exactly what the user does.
-  const setSidebarCollapsed = (collapsed: boolean): void => {
-    store.setSidebarCollapsed(collapsed);
-    applySidebarCollapsed(collapsed);
-  };
-  applySidebarCollapsed(store.sidebarCollapsed);
-  sidebarToggle.addEventListener("click", () => {
-    setSidebarCollapsed(!store.sidebarCollapsed);
-  });
+  toolbar.moreContent.append(gpuToggle);
 
   // ── Debug: deterministic blackout repro ───────────────────────────────────
   // The Windows blackout is intermittent, which is why two previous fixes were
@@ -362,41 +360,13 @@ async function boot(): Promise<void> {
         }
         left -= 1;
         stress.textContent = `collapse×${left}`;
-        setSidebarCollapsed(!store.sidebarCollapsed);
+        shellController?.toggleSidebar(stress);
         window.requestAnimationFrame(step);
       };
       step();
     });
     toolbarEl.append(stress);
   }
-
-  // Drag-to-resize the sidebar, mirroring FilePanel.installResizer's pointer
-  // wiring. The sidebar is the LEFT-most column (not the right-most like the
-  // file panel), so it grows as the pointer moves RIGHT; and its width lives
-  // entirely in --sidebar-width on #shell (the grid column), not an inline
-  // width on #sidebar itself.
-  sidebarResizer.addEventListener("pointerdown", (e) => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startW = sidebarEl.getBoundingClientRect().width;
-    const onMove = (m: PointerEvent): void => {
-      const w = Math.max(200, Math.min(560, startW + (m.clientX - startX)));
-      expandedSidebarWidth = w;
-      shellEl.style.setProperty("--sidebar-width", `${w}px`);
-    };
-    const onEnd = (): void => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onEnd);
-      window.removeEventListener("pointercancel", onEnd);
-      // One repaint against the width the drag actually settled on. The
-      // scheduler guarantees this final run even though the drag coalesced
-      // everything before it.
-      scheduleShellRepaint.schedule();
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onEnd);
-    window.addEventListener("pointercancel", onEnd);
-  });
 
   // Terminal font picker: curated monospace families, offered only when the OS
   // actually has them (document.fonts.check resolves system faces without any
@@ -452,7 +422,7 @@ async function boot(): Promise<void> {
     store.setTerminalFont(override);
     workstation.setFontFamily(override);
   });
-  toolbarEl.append(fontSelect);
+  toolbar.moreContent.prepend(fontSelect);
 
   // The persisted GPU-rendering choice must be applied BEFORE mount, unlike the
   // font below. mount() constructs a Pane per restored leaf, and the renderer is

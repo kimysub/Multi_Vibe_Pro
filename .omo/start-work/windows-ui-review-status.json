@@ -1,0 +1,84 @@
+{
+  "reviewed_sha": "0daa415",
+  "round": 2,
+  "round1_base_sha": "73d357f7f8b51a0946130c3545c334f18e07015f",
+  "round2_artifact": ".omo/evidence/windows-ui/review-round2.md",
+  "independent_review": {
+    "status": "performed_by_coordinator_not_delegated",
+    "artifact": ".omo/evidence/windows-ui/review-round2-independent.md",
+    "reason": "Subagent delegation is unavailable in this environment. Three probe agents (inherited model, gpt-5.6-sol, gpt-5.6-terra) with a trivial no-tool task all returned adapter_eof before producing output, so the previous session's report of failing lanes was confirmed rather than assumed. The coordinating session, which did not write the code, reviewed the diff first-hand instead. This is an independent read but not the five parallel lanes the plan specifies."
+  },
+  "round1_blockers": {
+    "code_blocker_1_ssh_close_retry": {
+      "status": "fixed_in_code_unverified_at_runtime",
+      "evidence": "ssh_session.rs owner loop replies with the error and keeps the channel alive instead of breaking, so a retry issues a new close; CloseState returns to Idle on failure and reaches Closed only on success. AppState::close removes the session from the registry only on success, so a failed close stays actionable. Acknowledgement bounded at 20s. cargo test has never run here."
+    },
+    "code_blocker_2_project_delete_swallowed_failure": {
+      "status": "fixed_verified",
+      "evidence": "Workstation.deleteProject gathers pane.close({reap:true}) via Promise.allSettled, rethrows the first rejection, and refuses the delete if the pane set changed during the await; Sidebar.confirmDelete renders a Retry tile. tests/ui/project-delete.spec.ts 3 tests pass on both engines."
+    },
+    "code_blocker_3_evidence_drift": {
+      "status": "resolved",
+      "evidence": "implementation is committed and this record binds to an exact SHA"
+    },
+    "security_s1_known_hosts_isolation": {
+      "status": "fixed_in_code_unverified_at_runtime",
+      "evidence": "state.rs known_hosts_path honours MULTI_VIBE_PRO_KNOWN_HOSTS_PATH; both manual checklists export and unset it alongside MULTI_VIBE_PRO_CATALOG_PATH."
+    },
+    "catalog_recovery_destroying_original": {
+      "status": "fixed_in_code_unverified_at_runtime",
+      "evidence": "preserve_existing_catalog refuses to proceed on unparseable bytes without confirmed recovery; Windows replace_file refuses to replace while an unresolved .replace-backup exists."
+    }
+  },
+  "found_during_this_review": {
+    "duplicate_dialog_mousedown_guard": {
+      "status": "fixed",
+      "evidence": "createDialog registered two mousedown focus guards because two sessions edited the file concurrently. The surviving listener subsumes the removed one. Removed in 7a74997; unit 189/189, build exit 0 and browser 86/86 confirm no behavior change."
+    }
+  },
+  "code_quality": {
+    "status": "pass",
+    "evidence": "No as any, @ts-ignore or @ts-expect-error in src/. No unwrap(), expect() or panic! in the non-test Rust touched by this change; mutex poisoning recovers the guard. Shortcut table asserts at import time that no chord collides with a reserved terminal control code."
+  },
+  "security": {
+    "status": "pass",
+    "evidence": "Connection secrets are never persisted or pre-filled and do not appear in dialog or confirmation copy; confirmations identify a session by a stable data attribute plus a human-readable name. project-delete.spec.ts asserts the remote confirmation never exposes auth."
+  },
+  "observed_at_this_sha": {
+    "unit": "189/189 pass (npm run test:unit)",
+    "rust": "166/166 pass, 1 ignored (cargo test --lib, Rust 1.98.1 + MSVC x86_64-pc-windows-msvc)",
+    "build": "exit 0 (tsc + vite)",
+    "browser": "86/86 pass (npx playwright test, chromium + webkit)",
+    "typecheck": "npx tsc --noEmit clean"
+  },
+  "not_run": {
+    "windows_native": "WebView2 / ConPTY / SSH / DPI / IME real-app checklist on a real desktop",
+    "macos_native": "WKWebView / Retina / IME / VoiceOver hands-on checklist - no Mac available; CI covers the automated layers only",
+    "delegated_five_lane_review": "OpenAI-model subagents return adapter_eof; google-antigravity/gemini-3.8-flash works, so the lanes are runnable but have not been run at this SHA"
+  },
+  "overall": "automated_layers_green_on_both_os_native_hands_on_pending",
+  "rust_environment": {
+    "status": "built_locally_this_session",
+    "toolchain": "rustc 1.98.1, default stable-x86_64-pc-windows-msvc",
+    "linker": "MSVC 14.44.35207 via VS 2022 Build Tools; MinGW is unusable because the cdylib exceeds the 65535 PE export limit"
+  },
+  "ssh_close_defect": {
+    "found_by": "first-ever cargo test run on this repository",
+    "symptom": "four shell-session tests failed with \"ssh channel close acknowledgement timed out\" after waiting the full 20s",
+    "root_cause": "the client sent CHANNEL_CLOSE and waited for the peer to answer, but russh 0.61 removes the channel from its encrypted state before calling the server channel_close handler, so no reply can be emitted from there",
+    "fix": "commit 30f2777 sends EOF before CLOSE (OpenSSH client order) and the fixture answers from channel_eof",
+    "evidence": "SSH suite 28 passed / 0 failed, runtime 85s -> 5.3s as the four 20s timeouts disappear",
+    "pre_existing": "the old close() returned nothing and tests only called it, so this defect shipped on main undetected; main CI never ran cargo test"
+  },
+  "ci": {
+    "run": "35482844394",
+    "head_sha": "0daa415",
+    "windows_latest": "success (unit, Rust, build, chromium + webkit)",
+    "macos_latest": "success (unit, Rust, build, chromium + webkit)",
+    "note": "first fully green run on this branch; macOS compatibility is now observed rather than assumed"
+  },
+  "ci_failures_resolved": {
+    "windows_rust_exe_in_path_string": "the test joined its PATH with a colon while asking for POSIX parsing, so a Windows drive letter split the entry; it now builds the PATH with the separator it passes in",
+    "macos_browser_panel_shortcuts": "the specs chose their chord from the Playwright project name, but the app reads navigator, so chromium on a macOS runner expected Meta while the test pressed Control; the specs now read the same navigator values"
+  }
+}

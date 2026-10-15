@@ -1,0 +1,90 @@
+{
+  "capturedAt": "2026-09-19T02:57:29.403Z",
+  "sourceDeltaVerdict": "confirmed",
+  "runtimeVerdict": "needs-human-review",
+  "sourceConclusion": "Legacy run contract restored; checked API isolated to explicit reap; Rust and native validation unexecuted",
+  "files": [
+    {
+      "path": "src-tauri/src/remote/command_runner.rs",
+      "sha256": "786a66837f86e7c085031e3a1fd434a8f2c9819851a0f8d25111cd99f6971b13"
+    },
+    {
+      "path": "src-tauri/src/remote/reaper.rs",
+      "sha256": "97f4e7b0ba022c83df518fef03ff4f8f56aa56417ffaec13baa1a9e3e36ceaec"
+    },
+    {
+      "path": "src-tauri/src/session/ssh_session.rs",
+      "sha256": "baa21457811caa83f5567b9efa314fa0c270e1933ed10b9667c9ced157f6ce07"
+    },
+    {
+      "path": "src-tauri/src/session/local_session.rs",
+      "sha256": "c6a410b2a4f14259f59729ccb15be0bb5dc702c363cd5f25320157dc2341b721"
+    },
+    {
+      "path": "src-tauri/src/session/mod.rs",
+      "sha256": "aff164319e05460a2823c9975b37ea1b71b716128c1bce0b2baacc1349a90915"
+    },
+    {
+      "path": "src-tauri/src/state.rs",
+      "sha256": "848a2a13a0b65c23e9fefd3f2e093ab8741f1b44eea6e71ade88624a1f2dc902"
+    },
+    {
+      "path": "src-tauri/src/commands.rs",
+      "sha256": "55b59f41faebd3dfaf2f56a73b6b31b82662d3743f0b2fe8346592cecbac5993"
+    },
+    {
+      "path": "src-tauri/src/tmux/provisioner.rs",
+      "sha256": "6b387cfc4056eaf5620cbc2e841bff1f1c8b65beb884a828406075c7b651877f"
+    },
+    {
+      "path": "src-tauri/src/tmux/launcher.rs",
+      "sha256": "7d6ca6a6ff05c5c888586626d3b3023b5a21858b37208edb294cc7d89c7cddf0"
+    },
+    {
+      "path": "src-tauri/src/remote/git.rs",
+      "sha256": "427f09da0672fa4138aa3d5f996e55241ec0fa22f7f24c5156dda8d1f7dce58a"
+    },
+    {
+      "path": "src-tauri/src/fsops/mod.rs",
+      "sha256": "edd3e8d623c83843c2a7088b52ca4fb198f9677279b12e877556af36038e5302"
+    },
+    {
+      "path": "src-tauri/src/fsops/local.rs",
+      "sha256": "8b13de8fe015cc6c4397d4c5fcea0f5ad4efe45b46c194a1f719399bafadebac"
+    },
+    {
+      "path": "src-tauri/src/fsops/wsl.rs",
+      "sha256": "1a0ad20a02e9eb289ffc8fa2f471eae2bad2e904d490461e535bf6b37dfda940"
+    },
+    {
+      "path": "src-tauri/src/state_close_tests.rs",
+      "sha256": "be12242c5beb109d54cc516ada23f2a028619101d9b553b1ffeba50d723ab9e1"
+    },
+    {
+      "path": "src-tauri/src/session/ssh_close_tests.rs",
+      "sha256": "514ea876cee1f58e45a6e4ae5f67d020a96d0aba96f7776abc6380b6c62a6fb1"
+    },
+    {
+      "path": "src-tauri/src/ssh/close_tests.rs",
+      "sha256": "b047eab0c9b6cef22ff5f3333beecbd7198ba609dd9a4e27039a14901dbceef4"
+    },
+    {
+      "path": "src-tauri/src/ssh/test_fixture.rs",
+      "sha256": "781706f2b9868cf8be49647dda8dfeb00cd6aba25409390847a912b3a8d2402e"
+    }
+  ],
+  "changedSinceInitial": [
+    {
+      "path": "src-tauri/src/remote/command_runner.rs",
+      "sha256": "786a66837f86e7c085031e3a1fd434a8f2c9819851a0f8d25111cd99f6971b13"
+    },
+    {
+      "path": "src-tauri/src/remote/reaper.rs",
+      "sha256": "97f4e7b0ba022c83df518fef03ff4f8f56aa56417ffaec13baa1a9e3e36ceaec"
+    },
+    {
+      "path": "src-tauri/src/ssh/close_tests.rs",
+      "sha256": "b047eab0c9b6cef22ff5f3333beecbd7198ba609dd9a4e27039a14901dbceef4"
+    }
+  ]
+}

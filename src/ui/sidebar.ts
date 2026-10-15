@@ -14,6 +14,8 @@
 import type { Project } from "../ipc";
 import type { LocalSpawnExtras, SshSpawnExtras } from "../ipc";
 import type { SpawnConfig, SshAuth } from "../term/pane";
+import { CompositionGuard } from "../keyboard.ts";
+import { confirmDialog, promptDialog } from "./dialog.ts";
 import {
   CatalogStore,
   makeProject,
@@ -47,7 +49,7 @@ export interface SidebarWorkstation {
   deleteProject(
     projectId: string,
     fallback: { project: Project; spawnFor: () => SpawnConfig } | null,
-  ): void;
+  ): Promise<void>;
   /**
    * Remove a ToDo's pinned chip from every pane. Called when a ToDo is marked done
    * or deleted, so a ToDo pinned into a session by drag-drop stops being shown.
@@ -104,23 +106,84 @@ export class Sidebar {
   private create: CreateState = { phase: "closed" };
   /** Id of the project whose "⋯" actions menu is open (null = none). */
   private openMenuProjectId: string | null = null;
+  private readonly deletingProjectIds = new Set<string>();
+  private readonly projectDeleteErrors = new Map<string, string>();
 
   constructor(root: HTMLElement, store: CatalogStore, workstation: SidebarWorkstation) {
     this.root = root;
     this.store = store;
     this.workstation = workstation;
     this.root.classList.add("sidebar");
+    document.addEventListener("click", (event) => {
+      if (this.openMenuProjectId === null || !(event.target instanceof Node)) return;
+      const openMenu = this.root.querySelector(`[data-project-menu="${this.openMenuProjectId}"]`);
+      if (openMenu?.contains(event.target)) return;
+      this.closeProjectMenu(this.openMenuProjectId);
+    });
     this.render();
   }
 
   /** Re-render the whole sidebar from current store state. */
   private render(): void {
+    const active = document.activeElement;
+    const focusKey = active instanceof HTMLElement ? active.dataset.sidebarField : undefined;
+    const focusedId =
+      active instanceof HTMLElement && active.id !== "" && this.root.contains(active) ? active.id : null;
+    const fieldValues = new Map<string, string>();
+    for (const field of this.root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+      "[data-sidebar-field]",
+    )) {
+      const key = field.dataset.sidebarField;
+      if (key !== undefined) fieldValues.set(key, field.value);
+    }
+    const activeControl =
+      active instanceof HTMLInputElement ||
+      active instanceof HTMLTextAreaElement ||
+      active instanceof HTMLSelectElement
+        ? active
+        : null;
+    const value = focusKey === undefined ? undefined : activeControl?.value;
+    const selectionStart = activeControl instanceof HTMLInputElement || activeControl instanceof HTMLTextAreaElement
+      ? activeControl.selectionStart
+      : null;
+    const selectionEnd = activeControl instanceof HTMLInputElement || activeControl instanceof HTMLTextAreaElement
+      ? activeControl.selectionEnd
+      : null;
     this.root.replaceChildren();
     this.root.append(this.renderHeader());
     if (this.create.phase !== "closed") {
       this.root.append(this.renderCreateFlow());
     }
     this.root.append(this.renderProjectList(), this.renderSelectedDetail());
+    const fields = Array.from(this.root.querySelectorAll<HTMLElement>("[data-sidebar-field]"));
+    for (const field of fields) {
+      const key = field.dataset.sidebarField;
+      const savedValue = key === undefined ? undefined : fieldValues.get(key);
+      if (
+        savedValue !== undefined &&
+        (field instanceof HTMLInputElement ||
+          field instanceof HTMLTextAreaElement ||
+          field instanceof HTMLSelectElement)
+      ) {
+        field.value = savedValue;
+      }
+    }
+    if (focusKey === undefined) {
+      if (focusedId !== null) {
+        this.root.querySelector<HTMLElement>(`#${CSS.escape(focusedId)}`)?.focus();
+      }
+      return;
+    }
+    const replacement = fields.find((candidate) => candidate.dataset.sidebarField === focusKey);
+    if (value !== undefined && replacement instanceof HTMLInputElement) replacement.value = value;
+    replacement?.focus();
+    if (
+      selectionStart !== null &&
+      selectionEnd !== null &&
+      (replacement instanceof HTMLInputElement || replacement instanceof HTMLTextAreaElement)
+    ) {
+      replacement.setSelectionRange(selectionStart, selectionEnd);
+    }
   }
 
   private renderHeader(): HTMLElement {
@@ -223,6 +286,7 @@ export class Sidebar {
     );
 
     const form = el("form", "connection-form");
+    this.guardFormComposition(form);
     const name = this.textField(form, "name", "Name (optional)", existing?.name ?? "");
     const rootDir = this.textField(
       form,
@@ -235,8 +299,11 @@ export class Sidebar {
     let shellSelect: HTMLSelectElement | null = null;
     if (existing) {
       const row = el("div", "field shell-field");
-      row.append(el("label", "field-label", "Shell"));
+      const shellLabel = el("label", "field-label", "Shell");
       shellSelect = el("select", "auth-select");
+      shellSelect.id = "sidebar-shell";
+      shellSelect.dataset.sidebarField = "shell";
+      shellLabel.htmlFor = shellSelect.id;
       for (const [value, text] of [
         ["", "Host default"],
         ["powershell", "PowerShell"],
@@ -249,7 +316,7 @@ export class Sidebar {
         shellSelect.append(opt);
       }
       shellSelect.value = existing.shell ?? "";
-      row.append(shellSelect);
+      row.append(shellLabel, shellSelect);
       form.append(row);
     }
 
@@ -303,6 +370,7 @@ export class Sidebar {
     );
 
     const form = el("form", "connection-form");
+    this.guardFormComposition(form);
 
     const name = this.textField(form, "name", "Name (optional)", existing?.name ?? "");
     const host = this.textField(form, "host", "Host", existing?.host ?? "");
@@ -316,10 +384,41 @@ export class Sidebar {
       existing?.root_directory ?? "",
     );
 
+    const sessionRow = el("div", "field");
+    const sessionLabel = el("label", "field-label", "SSH session");
+    const sessionMode = el("select", "auth-select");
+    sessionMode.id = "ssh-session-mode";
+    sessionLabel.htmlFor = sessionMode.id;
+    for (const [value, text] of [
+      ["tmux", "tmux 세션 유지"],
+      ["shell", "기본 SSH 셸"],
+    ] as const) {
+      const option = el("option", undefined, text);
+      option.value = value;
+      sessionMode.append(option);
+    }
+    sessionMode.value = existing?.ssh_session_mode ?? "tmux";
+    const sessionHint = el("div", "field-label ssh-session-hint");
+    sessionHint.id = "ssh-session-hint";
+    sessionMode.setAttribute("aria-describedby", sessionHint.id);
+    const updateSessionHint = (): void => {
+      sessionHint.textContent = sessionMode.value === "shell"
+        ? "홈에서 새 셸을 시작합니다. 작업은 연결 종료 후 복원되지 않습니다. 작업 폴더는 파일 패널에 적용됩니다."
+        : "tmux로 연결 종료 후에도 세션을 유지합니다.";
+      if (existing) sessionHint.textContent += " 변경은 새 pane부터 적용됩니다.";
+    };
+    updateSessionHint();
+    sessionMode.addEventListener("change", updateSessionHint);
+    sessionRow.append(sessionLabel, sessionMode, sessionHint);
+    form.append(sessionRow);
+
     // Auth selector: password OR key.
     const authRow = el("div", "field auth-method");
     const authLabel = el("label", "field-label", "Auth");
     const authSelect = el("select", "auth-select");
+    authSelect.id = "sidebar-auth";
+    authSelect.dataset.sidebarField = "auth";
+    authLabel.htmlFor = authSelect.id;
     for (const [value, text] of [
       ["password", "Password"],
       ["key", "Key (PEM)"],
@@ -336,19 +435,31 @@ export class Sidebar {
     const passwordField = el("div", "field auth-password");
     const password = el("input", "field-input");
     password.type = "password";
+    password.id = "sidebar-password";
+    password.dataset.sidebarField = "password";
     password.placeholder = existing ? "Password (blank = keep current)" : "Password";
-    passwordField.append(el("label", "field-label", "Password"), password);
+    const passwordLabel = el("label", "field-label", "Password");
+    passwordLabel.htmlFor = password.id;
+    passwordField.append(passwordLabel, password);
 
     // Key fields (PEM + optional passphrase).
     const keyField = el("div", "field auth-key");
     keyField.hidden = true;
     const pem = el("textarea", "field-input pem-input");
+    pem.id = "sidebar-pem";
+    pem.dataset.sidebarField = "pem";
     pem.placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----";
     pem.rows = 4;
     const passphrase = el("input", "field-input");
     passphrase.type = "password";
+    passphrase.id = "sidebar-passphrase";
+    passphrase.dataset.sidebarField = "passphrase";
     passphrase.placeholder = "Passphrase (optional)";
-    keyField.append(el("label", "field-label", "Private key (PEM)"), pem, passphrase);
+    const pemLabel = el("label", "field-label", "Private key (PEM)");
+    pemLabel.htmlFor = pem.id;
+    const passphraseLabel = el("label", "field-label", "Passphrase (optional)");
+    passphraseLabel.htmlFor = passphrase.id;
+    keyField.append(pemLabel, pem, passphraseLabel, passphrase);
 
     form.append(passwordField, keyField);
 
@@ -403,6 +514,7 @@ export class Sidebar {
             host: hostValue,
             port: Number.isFinite(portValue) && portValue > 0 ? portValue : 22,
             username: userValue,
+            sshSessionMode: sessionMode.value === "shell" ? "shell" : "tmux",
           }),
         );
         const authProvided =
@@ -419,6 +531,7 @@ export class Sidebar {
         port: Number.isFinite(portValue) && portValue > 0 ? portValue : 22,
         username: userValue,
         rootDirectory: rootDir.value,
+        sshSessionMode: sessionMode.value === "shell" ? "shell" : "tmux",
       });
       this.authByProject.set(project.id, auth);
       this.store.createProject(project);
@@ -453,6 +566,7 @@ export class Sidebar {
 
   private renderProjectRow(project: Project): HTMLElement {
     const item = el("li", "project-row");
+    const deleteError = this.projectDeleteErrors.get(project.id);
     if (project.id === this.store.selectedProjectId) item.classList.add("selected");
 
     // Reordering is BUTTON-driven (Move up/down in the ⋯ menu), NOT drag-based.
@@ -477,40 +591,68 @@ export class Sidebar {
     // A per-project "⋯" actions menu (Rename / Duplicate / Delete). Clicking the
     // trigger toggles a small popover without selecting/opening the project.
     const menu = el("div", "project-menu");
+    menu.dataset.projectMenu = project.id;
     const trigger = el("button", "project-menu-trigger", "⋯");
     trigger.type = "button";
     trigger.title = "Project actions";
+    trigger.id = `project-menu-trigger-${project.id}`;
+    trigger.setAttribute("aria-label", `Project actions for ${project.name}`);
+    trigger.setAttribute("aria-haspopup", "menu");
+    trigger.setAttribute("aria-expanded", String(this.openMenuProjectId === project.id));
+    trigger.setAttribute("aria-controls", `project-menu-${project.id}`);
     trigger.addEventListener("click", (e) => {
       e.stopPropagation();
       this.openMenuProjectId = this.openMenuProjectId === project.id ? null : project.id;
       this.render();
+      if (this.openMenuProjectId === project.id) {
+        this.root.querySelector<HTMLButtonElement>(`#project-menu-${project.id} button`)?.focus();
+      }
     });
     menu.append(trigger);
     if (this.openMenuProjectId === project.id) {
       const popover = el("div", "project-menu-popover");
+      popover.id = `project-menu-${project.id}`;
+      popover.setAttribute("role", "menu");
+      popover.setAttribute("aria-label", `Actions for ${project.name}`);
+      popover.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeProjectMenu(project.id);
+      });
       const edit = el("button", "project-menu-item", "Edit…");
       edit.type = "button";
+      edit.setAttribute("role", "menuitem");
       edit.addEventListener("click", (e) => {
         e.stopPropagation();
         this.openEdit(project);
       });
       const rename = el("button", "project-menu-item", "Rename");
       rename.type = "button";
+      rename.setAttribute("role", "menuitem");
       rename.addEventListener("click", (e) => {
         e.stopPropagation();
-        this.promptRename(project);
+        void this.promptRename(project);
       });
       const duplicate = el("button", "project-menu-item", "Duplicate");
       duplicate.type = "button";
+      duplicate.setAttribute("role", "menuitem");
       duplicate.addEventListener("click", (e) => {
         e.stopPropagation();
         this.duplicate(project);
       });
-      const remove = el("button", "project-menu-item delete", "Delete");
+      const deleting = this.deletingProjectIds.has(project.id);
+      const remove = el(
+        "button",
+        "project-menu-item delete",
+        deleting ? "Deleting…" : "Delete",
+      );
       remove.type = "button";
+      remove.setAttribute("role", "menuitem");
+      remove.disabled = deleting;
       remove.addEventListener("click", (e) => {
         e.stopPropagation();
-        this.confirmDelete(project);
+        void this.confirmDelete(project);
       });
       // Reorder: final-resting-index semantics of store.moveProject make the
       // one-step moves index∓1. The menu stays open (openMenuProjectId is
@@ -518,6 +660,7 @@ export class Sidebar {
       const index = this.store.projects.findIndex((p) => p.id === project.id);
       const moveUp = el("button", "project-menu-item", "Move up");
       moveUp.type = "button";
+      moveUp.setAttribute("role", "menuitem");
       moveUp.disabled = index <= 0;
       moveUp.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -526,6 +669,7 @@ export class Sidebar {
       });
       const moveDown = el("button", "project-menu-item", "Move down");
       moveDown.type = "button";
+      moveDown.setAttribute("role", "menuitem");
       moveDown.disabled = index === -1 || index >= this.store.projects.length - 1;
       moveDown.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -537,7 +681,29 @@ export class Sidebar {
     }
 
     item.append(button, menu);
+    if (deleteError !== undefined) {
+      const failure = el(
+        "div",
+        "form-error",
+        `Project deletion failed: ${deleteError} The project was kept.`,
+      );
+      failure.hidden = false;
+      failure.setAttribute("role", "alert");
+      failure.dataset.projectDeleteError = project.id;
+      const retry = el("button", "project-menu-item delete", "Retry delete");
+      retry.type = "button";
+      retry.dataset.projectDeleteRetry = project.id;
+      retry.addEventListener("click", () => { void this.confirmDelete(project); });
+      failure.append(retry);
+      item.append(failure);
+    }
     return item;
+  }
+
+  private closeProjectMenu(projectId: string): void {
+    this.openMenuProjectId = null;
+    this.render();
+    this.root.querySelector<HTMLButtonElement>(`#project-menu-trigger-${projectId}`)?.focus();
   }
 
   /** Open the full "Edit…" form for a project: the creation form, re-targeted
@@ -558,15 +724,20 @@ export class Sidebar {
   }
 
   /** F3 — prompt for a new name, apply the pure `renameProject`, persist + re-render. */
-  private promptRename(project: Project): void {
-    const next = window.prompt("Rename project", project.name);
-    this.openMenuProjectId = null;
+  private async promptRename(project: Project): Promise<void> {
+    const next = await promptDialog({
+      title: "Rename project",
+      message: "Choose a name for this project.",
+      inputLabel: "Project name",
+      initialValue: project.name,
+      confirmLabel: "Rename",
+    });
     if (next === null) {
-      this.render();
+      this.closeProjectMenu(project.id);
       return;
     }
     this.store.mutateProject(project.id, (p) => renameProject(p, next));
-    this.render();
+    this.closeProjectMenu(project.id);
   }
 
   /** F4 — duplicate the project's config into a fresh empty workspace, select it. */
@@ -593,15 +764,27 @@ export class Sidebar {
    *     otherwise re-select the fallback for an active deletion (a non-active
    *     deletion leaves the selection unchanged).
    */
-  private confirmDelete(project: Project): void {
-    const ok = window.confirm(
-      `Delete project "${project.name}"? Its sessions will be terminated.`,
-    );
-    if (!ok) {
-      this.openMenuProjectId = null;
+  private async confirmDelete(project: Project): Promise<void> {
+    if (this.deletingProjectIds.has(project.id)) return;
+    this.deletingProjectIds.add(project.id);
+    try {
+      const remoteTarget = `${project.username ? `${project.username}@` : ""}${project.host}`;
+      const message = project.kind === "local" || !project.host
+        ? `Delete project “${project.name}”? This terminates the local process for every pane in the project.`
+        : `Delete project “${project.name}” on ${remoteTarget}? This deletes the persistent tmux session for every pane on the remote host. Switching projects or quitting only detaches them.`;
+      const ok = await confirmDialog({
+        title: "Delete project",
+        message,
+        confirmLabel: "Delete",
+      });
+      if (!ok) {
+        this.closeProjectMenu(project.id);
+        return;
+      }
+
+      this.projectDeleteErrors.delete(project.id);
+      this.openMenuProjectId = project.id;
       this.render();
-      return;
-    }
 
     // Fallback is computed from PRE-delete state.
     const remaining = this.store.projects.filter((p) => p.id !== project.id);
@@ -612,22 +795,31 @@ export class Sidebar {
         ? { project: fallbackProject, spawnFor: () => this.spawnFor(fallbackProject) }
         : null;
 
-    this.workstation.deleteProject(project.id, fallback);
-    this.authByProject.delete(project.id);
-    this.store.deleteProject(project.id);
+      await this.workstation.deleteProject(project.id, fallback);
+      this.authByProject.delete(project.id);
+      this.store.deleteProject(project.id);
 
-    if (remaining.length === 0) {
+      if (remaining.length === 0) {
       // Policy B: never leave the workstation projectless — recreate + switch to a
       // fresh local project (createProject selects + persists it).
       const fresh = freshLocalProject();
       this.store.createProject(fresh);
       this.workstation.switchToProject(fresh, () => this.spawnFor(fresh));
-    } else if (isActiveDeletion && fallbackProject) {
-      this.store.select(fallbackProject.id);
-    }
+      } else if (isActiveDeletion && fallbackProject) {
+        this.store.select(fallbackProject.id);
+      }
 
-    this.openMenuProjectId = null;
-    this.render();
+      this.openMenuProjectId = null;
+    } catch (error: unknown) {
+      this.projectDeleteErrors.set(
+        project.id,
+        error instanceof Error ? error.message : String(error),
+      );
+      this.openMenuProjectId = project.id;
+    } finally {
+      this.deletingProjectIds.delete(project.id);
+      this.render();
+    }
   }
 
   /** Short meta label for a local project (its shell, or "local"). */
@@ -673,8 +865,11 @@ export class Sidebar {
     block.append(el("div", "sidebar-section-title", "Working directory"));
 
     const form = el("form", "working-dir-form");
+    this.guardFormComposition(form);
     const input = el("input", "field-input working-dir-input");
     input.type = "text";
+    input.id = `working-directory-${project.id}`;
+    input.setAttribute("aria-label", "Working directory");
     input.value = project.root_directory ?? "";
     input.placeholder = "Default (host)";
     form.append(input);
@@ -697,6 +892,9 @@ export class Sidebar {
     input.addEventListener("blur", commit);
 
     block.append(form);
+    if (project.kind !== "local" && project.ssh_session_mode === "shell") {
+      block.append(el("div", "field-label ssh-session-hint", "기본 SSH 셸은 홈에서 시작합니다. 이 경로는 파일 패널에 적용됩니다."));
+    }
     return block;
   }
 
@@ -705,8 +903,11 @@ export class Sidebar {
     block.append(el("div", "sidebar-section-title", "ToDos"));
 
     const form = el("form", "todo-form");
+    this.guardFormComposition(form);
     const input = el("input", "todo-input");
     input.type = "text";
+    input.id = `new-todo-${project.id}`;
+    input.setAttribute("aria-label", "New ToDo");
     input.placeholder = "Add a ToDo…";
     const add = el("button", "sidebar-button", "Add");
     add.type = "submit";
@@ -742,6 +943,7 @@ export class Sidebar {
         });
         const checkbox = el("input", "todo-checkbox");
         checkbox.type = "checkbox";
+        checkbox.id = `todo-${todo.id}`;
         checkbox.checked = todo.done;
         checkbox.addEventListener("change", () => {
           this.store.mutateProject(project.id, (p) => toggleTodo(p, todo.id));
@@ -749,7 +951,8 @@ export class Sidebar {
           if (!todo.done) this.workstation.unpinTodoEverywhere(todo.id);
           this.render();
         });
-        const label = el("span", "todo-text", todo.text);
+        const label = el("label", "todo-text", todo.text);
+        label.htmlFor = checkbox.id;
         const remove = el("button", "todo-delete", "✕");
         remove.type = "button";
         remove.title = "Delete";
@@ -825,11 +1028,33 @@ export class Sidebar {
     const field = el("div", `field field-${name}`);
     const input = el("input", "field-input");
     input.type = "text";
+    input.id = `sidebar-${name}`;
+    input.name = name;
+    input.dataset.sidebarField = name;
     input.value = value;
     input.placeholder = label;
-    field.append(el("label", "field-label", label), input);
+    const fieldLabel = el("label", "field-label", label);
+    fieldLabel.htmlFor = input.id;
+    field.append(fieldLabel, input);
     form.append(field);
     return input;
+  }
+
+  private guardFormComposition(form: HTMLFormElement): void {
+    const guard = new CompositionGuard();
+    form.addEventListener("compositionstart", () => guard.start());
+    form.addEventListener("compositionend", (event) => guard.end(event.timeStamp));
+    form.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "Enter" || !guard.shouldSuppress(event)) return;
+        if (!guard.isComposing(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      },
+      true,
+    );
   }
 
   /** Build the spawn config for a project (ssh with its in-memory auth, or local
@@ -875,6 +1100,7 @@ export class Sidebar {
         port: fresh.port || 22,
         username: fresh.username,
         auth,
+        persistent: fresh.ssh_session_mode !== "shell",
       },
       ...(fresh.root_directory ? { cwd: fresh.root_directory } : {}),
     };

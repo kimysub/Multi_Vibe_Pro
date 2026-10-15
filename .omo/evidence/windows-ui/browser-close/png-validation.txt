@@ -1,0 +1,6 @@
+```javascript
+const fs=require('fs');const root='C:/Users/magne/.codex/worktrees/9bfa/Multi_Vibe_Pro/.omo/evidence/windows-ui/browser-close/verified';const pngs=fs.readdirSync(root,{withFileTypes:true}).filter(e=>e.isDirectory()&&e.name.startsWith('close-lifecycle')).flatMap(e=>fs.readdirSync(root+'/'+e.name).filter(f=>f.endsWith('.png')).map(f=>{const b=fs.readFileSync(root+'/'+e.name+'/'+f);return{path:e.name+'/'+f,signature:b.subarray(0,8).toString('hex'),width:b.readUInt32BE(16),height:b.readUInt32BE(20),expectedWidth:e.name.includes('webkit')?2048:1024};}));console.log(JSON.stringify({pngCount:pngs.length,pngSignaturesValid:pngs.every(p=>p.signature==='89504e470d0a1a0a'),pixelWidthsRespectDeviceScale:pngs.every(p=>p.width===p.expectedWidth),cssViewportWidth:1024,chromiumDeviceScale:1,webkitDeviceScale:2,invalid:pngs.filter(p=>p.signature!=='89504e470d0a1a0a'||p.width!==p.expectedWidth)}));
+```
+
+{"pngCount":60,"pngSignaturesValid":true,"pixelWidthsRespectDeviceScale":true,"cssViewportWidth":1024,"chromiumDeviceScale":1,"webkitDeviceScale":2,"invalid":[]}
+

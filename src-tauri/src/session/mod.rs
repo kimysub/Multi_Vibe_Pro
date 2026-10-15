@@ -40,7 +40,7 @@ pub trait Session: Send + Sync {
     /// Propagate a terminal resize (drives `ResizePseudoConsole` / `window_change`).
     async fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()>;
     /// Explicit teardown (idempotent): the deliberate-close path (≙ `SessionReaper`).
-    async fn close(&self);
+    async fn close(&self) -> anyhow::Result<()>;
 }
 
 /// Picks the local shell program. On Windows: `pwsh.exe` → `powershell.exe` →

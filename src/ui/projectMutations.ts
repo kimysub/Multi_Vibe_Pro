@@ -18,6 +18,7 @@ export interface NewConnectionInput {
   port: number;
   username: string;
   rootDirectory: string;
+  sshSessionMode?: "shell" | "tmux";
 }
 
 /** Parameters for creating a new LOCAL-shell project from the creation flow. */
@@ -56,6 +57,7 @@ export function makeProject(input: NewConnectionInput): Project {
     name: input.name.trim() || input.host.trim() || "Connection",
     kind: "ssh",
     shell: "",
+    ssh_session_mode: input.sshSessionMode ?? "tmux",
     host: input.host.trim(),
     port: input.port,
     username: input.username.trim(),
@@ -158,6 +160,7 @@ export interface ProjectEdits {
   host?: string;
   port?: number;
   username?: string;
+  sshSessionMode?: "shell" | "tmux";
 }
 
 /**
@@ -183,6 +186,7 @@ export function editProject(project: Project, edits: ProjectEdits): Project {
     host,
     port,
     username,
+    ssh_session_mode: edits.sshSessionMode ?? project.ssh_session_mode,
     root_directory: edits.rootDirectory.trim(),
   };
 }
@@ -205,6 +209,7 @@ export function duplicateProject(project: Project): Project {
     name: `${project.name} copy`,
     kind: project.kind,
     shell: project.shell,
+    ssh_session_mode: project.ssh_session_mode,
     host: project.host,
     port: project.port,
     username: project.username,

@@ -16,6 +16,25 @@ import type { SpawnConfig } from "../src/term/pane.ts";
 
 const SID = "550e8400-e29b-41d4-a716-446655440000";
 
+test("plain SSH survives repeated adoption without a tmux session or reaper", () => {
+  const input: SpawnConfig = {
+    kind: "ssh",
+    ssh: {
+      host: "example.com", username: "me",
+      auth: { method: "password", password: "pw" },
+      persistent: false, tmux_id: "stale-session",
+    },
+  };
+  const restored = withSshPersistence(withSshPersistence(input, SID), "second-pane");
+  assert.equal(restored.kind, "ssh");
+  if (restored.kind !== "ssh") return;
+  assert.equal(restored.ssh.persistent, false);
+  assert.equal(restored.ssh.tmux_id, undefined);
+  assert.equal(reapParamsFor(input), null);
+  assert.equal(reapParamsFor(restored), null);
+  assert.equal(input.ssh.tmux_id, "stale-session");
+});
+
 const sshSpawn = (extra: Record<string, unknown> = {}): SpawnConfig =>
   ({
     kind: "ssh",

@@ -35,6 +35,10 @@ export interface ReapParams {
  */
 export function withSshPersistence(spawn: SpawnConfig, sessionId: string): SpawnConfig {
   if (spawn.kind !== "ssh") return spawn;
+  if (spawn.ssh.persistent === false) {
+    const { tmux_id: _tmuxId, ...ssh } = spawn.ssh;
+    return { ...spawn, ssh };
+  }
   return {
     ...spawn,
     ssh: {
@@ -54,7 +58,7 @@ export function withSshPersistence(spawn: SpawnConfig, sessionId: string): Spawn
 export function reapParamsFor(spawn: SpawnConfig): ReapParams | null {
   if (spawn.kind !== "ssh") return null;
   const s = spawn.ssh;
-  if (!s.tmux_id) return null;
+  if (s.persistent === false || !s.tmux_id) return null;
   return {
     host: s.host,
     port: s.port ?? 22,

@@ -1,6 +1,8 @@
 //! Local JSON catalog (replaces SwiftData; plan W7). One file under the OS data
 //! dir holds the project/session/pane-layout records. No cross-device sync in v1.
 
+mod storage;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -20,6 +22,12 @@ pub struct Catalog {
     /// frontend's default expanded state.
     #[serde(default)]
     pub sidebar_collapsed: Option<bool>,
+    #[serde(default)]
+    pub sidebar_width: Option<u32>,
+    #[serde(default)]
+    pub file_panel_width: Option<u32>,
+    #[serde(default)]
+    pub file_panel_visible: Option<bool>,
     /// App-wide (not per-project) WebGL terminal rendering. None/absent = the
     /// frontend's default ENABLED state; `Some(false)` is the user's escape
     /// hatch to the DOM renderer when the GPU path misbehaves.
@@ -27,29 +35,81 @@ pub struct Catalog {
     pub gpu_rendering: Option<bool>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogLoadFailure {
+    Corrupt,
+    Unreadable,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CatalogLoadResult {
+    Loaded { catalog: Catalog },
+    Missing { catalog: Catalog },
+    RecoveryRequired {
+        reason: CatalogLoadFailure,
+        catalog_path: String,
+    },
+}
+
+#[derive(Serialize)]
+pub struct CatalogSaveReport {
+    pub preserved_catalog_path: Option<String>,
+}
+
 impl Catalog {
+    pub fn app_path(app: &tauri::AppHandle) -> Result<PathBuf> {
+        #[cfg(target_os = "android")]
+        {
+            use tauri::Manager;
+            let path = app
+                .path()
+                .app_data_dir()?
+                .join("MultiVibePro")
+                .join("catalog.json");
+            Self::preserve_legacy_file(&Self::default_path(), &path)?;
+            Ok(path)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = app;
+            Ok(Self::default_path())
+        }
+    }
+
+    fn preserve_legacy_file(legacy: &Path, path: &Path) -> Result<()> {
+        if !path.try_exists()? && legacy.is_file() {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::copy(legacy, path)?;
+        }
+        Ok(())
+    }
+
     /// `%APPDATA%/MultiVibePro/catalog.json` on Windows; the platform data dir
     /// elsewhere (falls back to the temp dir if none is resolvable).
     pub fn default_path() -> PathBuf {
+        if let Some(path) = std::env::var_os("MULTI_VIBE_PRO_CATALOG_PATH") {
+            if !path.is_empty() {
+                return PathBuf::from(path);
+            }
+        }
         let base = dirs::data_dir().unwrap_or_else(std::env::temp_dir);
         base.join("MultiVibePro").join("catalog.json")
     }
 
-    /// Loads the catalog, or an empty one if the file is missing/unreadable.
-    pub fn load(path: &Path) -> Catalog {
-        std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    pub fn load(path: &Path) -> CatalogLoadResult {
+        storage::load(path)
     }
 
-    /// Persists the whole catalog (the dataset is small), creating the dir.
-    pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(path, serde_json::to_vec_pretty(self)?)?;
-        Ok(())
+    pub fn save(
+        &self,
+        path: &Path,
+        allow_recovery_overwrite: bool,
+    ) -> Result<CatalogSaveReport> {
+        storage::save(self, path, allow_recovery_overwrite)
     }
 }
 
@@ -58,12 +118,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn android_catalog_migration_preserves_legacy_and_existing_destination() {
+        let dir = std::env::temp_dir().join(format!("mvp-catalog-migrate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let legacy = dir.join("legacy.json");
+        let destination = dir.join("private/catalog.json");
+        let original = br#"{"projects":[],"sidebar_collapsed":true}"#;
+        std::fs::write(&legacy, original).expect("legacy fixture");
+        Catalog::preserve_legacy_file(&legacy, &destination).expect("migrate");
+        assert_eq!(std::fs::read(&destination).expect("destination"), original);
+        assert_eq!(std::fs::read(&legacy).expect("legacy retained"), original);
+        std::fs::write(&destination, b"existing private catalog").expect("existing fixture");
+        Catalog::preserve_legacy_file(&legacy, &destination).expect("keep existing");
+        assert_eq!(
+            std::fs::read(destination).expect("existing retained"),
+            b"existing private catalog"
+        );
+        std::fs::remove_dir_all(dir).expect("remove test directory");
+    }
+
+    #[test]
+    fn ssh_session_mode_round_trips_as_shell_or_tmux() {
+        for mode in ["shell", "tmux"] {
+            let json = serde_json::json!({ "projects": [{
+                "id": "33333333-3333-3333-3333-333333333333",
+                "name": "Remote",
+                "ssh_session_mode": mode
+            }] });
+
+            let catalog: Catalog = serde_json::from_value(json).expect("deserialize mode");
+            let encoded = serde_json::to_value(&catalog).expect("serialize mode");
+
+            assert_eq!(encoded["projects"][0]["ssh_session_mode"], mode);
+            let restored: Catalog = serde_json::from_value(encoded).expect("restore mode");
+            assert_eq!(
+                serde_json::to_value(&restored).expect("serialize restored mode")["projects"][0]
+                    ["ssh_session_mode"],
+                mode
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_catalog_defaults_ssh_session_mode_to_tmux() {
+        let json = r#"{"projects":[{
+            "id":"33333333-3333-3333-3333-333333333333",
+            "name":"Legacy", "host":"host", "username":"user"
+        }]}"#;
+
+        let catalog: Catalog = serde_json::from_str(json).expect("deserialize legacy catalog");
+        let encoded = serde_json::to_value(&catalog).expect("serialize legacy catalog");
+
+        assert_eq!(encoded["projects"][0]["ssh_session_mode"], "tmux");
+    }
+
+    #[test]
+    fn unknown_ssh_session_mode_is_rejected() {
+        let json = serde_json::json!({ "projects": [{
+            "id": "33333333-3333-3333-3333-333333333333",
+            "name": "Remote", "ssh_session_mode": "exec"
+        }] });
+
+        assert!(serde_json::from_value::<Catalog>(json).is_err());
+    }
+
+    #[test]
     fn empty_catalog_round_trips() {
         let dir = std::env::temp_dir().join(format!("mvp-catalog-test-{}", std::process::id()));
         let path = dir.join("catalog.json");
         let cat = Catalog::default();
-        cat.save(&path).expect("save");
-        let loaded = Catalog::load(&path);
+        cat.save(&path, false).expect("save");
+        let CatalogLoadResult::Loaded { catalog: loaded } = Catalog::load(&path) else {
+            panic!("saved catalog must load");
+        };
         assert_eq!(loaded.projects.len(), 0);
         assert_eq!(loaded.terminal_font, None);
         let _ = std::fs::remove_dir_all(&dir);
@@ -256,5 +383,26 @@ mod tests {
         let proj = &out["projects"][0];
         assert_eq!(proj["kind"], "local");
         assert_eq!(proj["shell"], "wsl");
+    }
+
+    #[test]
+    fn panel_preferences_round_trip_and_legacy_values_remain_optional() {
+        let with: Catalog = serde_json::from_str(
+            r#"{"projects":[],"sidebar_width":320,"file_panel_width":640,"file_panel_visible":true}"#,
+        )
+        .expect("deserialize panel preferences");
+        assert_eq!(with.sidebar_width, Some(320));
+        assert_eq!(with.file_panel_width, Some(640));
+        assert_eq!(with.file_panel_visible, Some(true));
+
+        let out = serde_json::to_value(&with).expect("serialize panel preferences");
+        assert_eq!(out["sidebar_width"], 320);
+        assert_eq!(out["file_panel_width"], 640);
+        assert_eq!(out["file_panel_visible"], true);
+
+        let legacy: Catalog = serde_json::from_str(r#"{"projects":[]}"#).expect("legacy catalog");
+        assert_eq!(legacy.sidebar_width, None);
+        assert_eq!(legacy.file_panel_width, None);
+        assert_eq!(legacy.file_panel_visible, None);
     }
 }

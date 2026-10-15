@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "active_work_id": "windows-ui-usability",
+  "works": {
+    "windows-ui-usability": {
+      "work_id": "windows-ui-usability",
+      "active_plan": ".omo/plans/windows-ui-usability.md",
+      "plan_name": "windows-ui-usability",
+      "session_ids": ["codex:01a0b75a-1e61-7a82-a52d-196f10575459"],
+      "status": "active",
+      "worktree_path": "C:/Users/magne/.codex/worktrees/9bfa/Multi_Vibe_Pro",
+      "base_sha": "73d357f7f8b51a0946130c3545c334f18e07015f",
+      "delivery": "uncommitted implementation; no push, PR, merge, deployment",
+      "task_state": ".omo/start-work/windows-ui-tasks.md"
+    }
+  }
+}

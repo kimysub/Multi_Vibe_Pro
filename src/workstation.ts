@@ -30,12 +30,22 @@ import {
   fromJSON,
   arrangementForProject,
 } from "./layout/paneLayout";
-import { Pane, SpawnConfig, FONT_MIN, FONT_MAX, FONT_DEFAULT, isWebglLatched } from "./term/pane";
+import {
+  Pane,
+  SpawnConfig,
+  FONT_MIN,
+  FONT_MAX,
+  FONT_DEFAULT,
+  isWebglLatched,
+  type PaneBackend,
+} from "./term/pane";
 import { withSshPersistence } from "./term/persistence";
 import { PaneRouter } from "./router";
 import { installShortcuts, ChordAction } from "./shortcuts";
 import { loadCatalog, Catalog, Project } from "./ipc";
 import { freshLocalProject } from "./ui/projectMutations";
+import { confirmDialog } from "./ui/dialog";
+import type { PaneLifecycleState } from "./term/lifecycle";
 
 /** Gap (points) between tiled panes; also the divider hit/visual band width. */
 const SPACING = 6;
@@ -45,7 +55,7 @@ function newSessionId(): string {
   return crypto.randomUUID();
 }
 
-interface WorkstationDeps {
+export interface WorkstationDeps {
   root: HTMLElement;
   router: PaneRouter;
   /** How a NEW pane (split) is spawned. Defaults to the local shell. */
@@ -68,6 +78,7 @@ interface WorkstationDeps {
    * caller after `mount`).
    */
   onActiveProjectChange?: (project: Project) => void;
+  paneBackend?: PaneBackend;
 }
 
 /**
@@ -90,8 +101,23 @@ export interface WorkstationCommands {
   splitHorizontal(): void;
   splitVertical(): void;
   newPane(): void;
-  closePane(): void;
+  closePane(): Promise<void>;
   zoom(): void;
+}
+
+class ProjectDeleteStateError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProjectDeleteStateError";
+  }
+}
+
+export interface WorkstationCommandState {
+  canClose: boolean;
+  disabledReason: string | null;
+  focusedId: string | null;
+  isZoomed: boolean;
+  paneStates: Readonly<Record<string, PaneLifecycleState>>;
 }
 
 export class Workstation {
@@ -100,6 +126,7 @@ export class Workstation {
   private readonly makeSpawnConfig: () => SpawnConfig;
   private readonly persist: WorkstationDeps["persist"];
   private readonly onActiveProjectChange: WorkstationDeps["onActiveProjectChange"];
+  private readonly paneBackend: PaneBackend | undefined;
 
   private layout: PaneLayout;
   private readonly panes = new Map<string, Pane>();
@@ -124,6 +151,13 @@ export class Workstation {
   private readonly arrangements = new Map<string, ProjectArrangement>();
   /** Re-layouts whenever `root`'s rendered box changes size (see constructor). */
   private readonly resizeObserver: ResizeObserver;
+  private readonly paneStates = new Map<string, PaneLifecycleState>();
+  private readonly commandStateListeners = new Set<(state: WorkstationCommandState) => void>();
+  private readonly closeOperations = new Map<string, Promise<void>>();
+  private readonly projectDeleteOperations = new Map<string, Promise<void>>();
+  private closeConfirmation: Promise<void> | null = null;
+  private readonly delayedCloseIds = new Set<string>();
+  private readonly closeErrors = new Map<string, string>();
 
   constructor(deps: WorkstationDeps, initialLayout: PaneLayout) {
     this.root = deps.root;
@@ -131,12 +165,14 @@ export class Workstation {
     this.makeSpawnConfig = deps.makeSpawnConfig;
     this.persist = deps.persist;
     this.onActiveProjectChange = deps.onActiveProjectChange;
+    this.paneBackend = deps.paneBackend;
     this.layout = initialLayout;
     this.root.classList.add("workstation");
 
     this.router.onFocusChange((id) => {
       this.applyFocusStyles(id);
       this.persistNow();
+      this.emitCommandState();
     });
 
     this.disposeShortcuts = installShortcuts((action) => this.handleChord(action));
@@ -169,6 +205,7 @@ export class Workstation {
     el.dataset.sessionId = sessionId;
     this.root.appendChild(el);
     this.leafEls.set(sessionId, el);
+    this.paneStates.set(sessionId, "connecting");
 
     // Activate transparent tmux persistence for SSH panes at the single spawn
     // choke point: name the tmux session after this pane's STABLE session id so
@@ -184,30 +221,33 @@ export class Workstation {
       sessionId,
       el,
       withSshPersistence(spawn, sessionId),
-      { onRequestFocus: (id) => this.router.focus(id) },
-      { webglEnabled: this.webglEnabled },
+      {
+        onRequestFocus: (id) => this.router.focus(id),
+        onStateChange: (id, state) => this.updatePaneState(id, state),
+        onCloseDelayed: (id) => {
+          this.delayedCloseIds.add(id);
+          this.renderCloseState(id);
+        },
+      },
+      { webglEnabled: this.webglEnabled, backend: this.paneBackend },
     );
     pane.setFontSize(this.fontSize);
     pane.setFontFamily(this.fontFamily);
     this.panes.set(sessionId, pane);
 
-    // Per-pane close control (✕). Created ONCE on the stable leaf container
-    // (appended AFTER `new Pane` so xterm's `open()` already populated the
-    // container) and never recreated on relayout, so the live xterm/WebGL is
-    // never disturbed. Clicking it closes THIS pane immediately — the SAME
-    // removePane teardown as the toolbar/chord "Close pane", but with no confirm.
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "pane-close";
     closeBtn.textContent = "✕";
     closeBtn.title = "Close pane";
+    closeBtn.setAttribute("aria-label", `Close pane ${sessionId}`);
     closeBtn.addEventListener("mousedown", (e) => {
       // Don't let the leaf's mousedown-focus handler steal the click.
       e.stopPropagation();
     });
     closeBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      this.closePaneById(sessionId, { confirm: false });
+      void this.requestClosePane(sessionId).catch(() => {});
     });
     el.appendChild(closeBtn);
 
@@ -221,6 +261,8 @@ export class Workstation {
     });
 
     void pane.start();
+    this.refreshCloseButtons();
+    this.emitCommandState();
     return pane;
   }
 
@@ -440,49 +482,160 @@ export class Workstation {
     this.zoomedId = this.zoomedId === focused ? null : focused;
     this.relayout();
     this.panes.get(focused)?.focus();
+    this.emitCommandState();
   }
 
-  /**
-   * Close a pane by id. The toolbar/chord "Close pane" path calls this with
-   * `confirm: true` (the existing window.confirm gate); the per-pane X calls it
-   * with `confirm: false` to close immediately. Either way it routes through the
-   * SAME removePane teardown (which reaps the backend/tmux session on explicit
-   * close). Refuses to close the last remaining pane.
-   */
-  private closePaneById(sessionId: string | null, options: { confirm: boolean }): void {
-    if (sessionId === null) return;
-    if (leaves(this.layout).length <= 1) {
-      // Never close the last pane (would leave an empty workstation).
-      return;
+  requestClosePane(sessionId: string): Promise<void> {
+    const existing = this.closeOperations.get(sessionId);
+    if (existing) return existing;
+    if (this.closeConfirmation) return this.closeConfirmation;
+    const pane = this.panes.get(sessionId);
+    if (!pane || !this.canCloseTarget(sessionId)) return Promise.resolve();
+
+    if (pane.state === "connecting" || pane.state === "open") {
+      const confirmation = this.confirmAndClose(sessionId);
+      const shared = confirmation.finally(() => {
+        if (this.closeConfirmation === shared) this.closeConfirmation = null;
+      });
+      this.closeConfirmation = shared;
+      return shared;
     }
-    if (options.confirm) {
-      const ok = window.confirm("Close this pane? The session will be terminated.");
-      if (!ok) return;
-    }
-    this.removePane(sessionId);
+    return this.beginClose(sessionId);
   }
 
-  private removePane(sessionId: string): void {
+  private async confirmAndClose(sessionId: string): Promise<void> {
+    const pane = this.panes.get(sessionId);
+    if (!pane) return;
+    const paneLabel = this.router.titleOf(sessionId) ?? "Terminal";
+    const message = pane.config.kind === "ssh"
+      ? `Close “${paneLabel}” on ${pane.config.ssh.username}@${pane.config.ssh.host}? This deletes its persistent tmux session on the remote host. Switching projects or quitting only detaches it.`
+      : `Close “${paneLabel}”? This terminates the local process for this pane.`;
+    const confirmed = await confirmDialog({
+      title: pane.config.kind === "ssh" ? "Close remote pane?" : "Close local pane?",
+      message,
+      targetSessionId: sessionId,
+    });
+    if (!confirmed || !this.canCloseTarget(sessionId)) return;
+    await this.beginClose(sessionId);
+  }
+
+  private beginClose(sessionId: string): Promise<void> {
+    const existing = this.closeOperations.get(sessionId);
+    if (existing) return existing;
+    const pane = this.panes.get(sessionId);
+    if (!pane || !this.canCloseTarget(sessionId)) return Promise.resolve();
+
+    this.closeErrors.delete(sessionId);
+    this.delayedCloseIds.delete(sessionId);
+    const operation = pane.close({ reap: true }).then(
+      () => this.removeClosedPane(sessionId),
+      (error: unknown) => {
+        this.closeErrors.set(sessionId, error instanceof Error ? error.message : String(error));
+        this.renderCloseState(sessionId);
+        this.emitCommandState();
+        throw error;
+      },
+    );
+    const tracked = operation.finally(() => {
+      if (this.closeOperations.get(sessionId) === tracked) this.closeOperations.delete(sessionId);
+    });
+    this.closeOperations.set(sessionId, tracked);
+    this.renderCloseState(sessionId);
+    this.refreshCloseButtons();
+    this.emitCommandState();
+    return tracked;
+  }
+
+  private removeClosedPane(sessionId: string): void {
+    const focusAfterClose =
+      leafAfter(this.layout, sessionId) ?? leafBefore(this.layout, sessionId);
     const next = removing(this.layout, sessionId);
     if (next === null) return; // refuse to empty the tree
     this.layout = next;
-
-    // Tear down the live pane + its stable container. This is the EXPLICIT
-    // close path (X / "Close pane"), so reap the server-side tmux session
-    // (kill-on-close); an app quit / project switch instead detaches (below /
-    // natural transport drop), leaving the session alive to re-attach.
-    const pane = this.panes.get(sessionId);
-    pane?.dispose({ reap: true });
     this.panes.delete(sessionId);
+    this.paneStates.delete(sessionId);
+    this.closeErrors.delete(sessionId);
+    this.delayedCloseIds.delete(sessionId);
     this.router.unregister(sessionId);
     this.leafEls.get(sessionId)?.remove();
     this.leafEls.delete(sessionId);
     if (this.zoomedId === sessionId) this.zoomedId = null;
 
     this.relayout();
+    if (focusAfterClose !== null && contains(this.layout, focusAfterClose)) {
+      this.router.focus(focusAfterClose);
+    }
     const fallback = this.router.focusedSessionId;
     if (fallback !== null) this.panes.get(fallback)?.focus();
     this.persistNow();
+    this.refreshCloseButtons();
+    this.emitCommandState();
+  }
+
+  private updatePaneState(sessionId: string, state: PaneLifecycleState): void {
+    this.paneStates.set(sessionId, state);
+    if (state !== "closing") this.delayedCloseIds.delete(sessionId);
+    this.renderCloseState(sessionId);
+    this.refreshCloseButtons();
+    this.emitCommandState();
+  }
+
+  private renderCloseState(sessionId: string): void {
+    const container = this.leafEls.get(sessionId);
+    if (!container) return;
+    const state = this.paneStates.get(sessionId);
+    container.classList.toggle("pane-closing", state === "closing");
+    container.classList.toggle("pane-close-error", state === "close-error");
+    container.querySelector<HTMLElement>(".pane-close-status")?.remove();
+    if (state !== "closing" && state !== "close-error") return;
+
+    const status = document.createElement("div");
+    status.className = "pane-close-status";
+    status.dataset.role = "pane-close-status";
+    if (state === "closing") {
+      status.textContent = this.delayedCloseIds.has(sessionId)
+        ? "Close confirmation is delayed. The session is still closing."
+        : "Closing…";
+    } else {
+      const message = document.createElement("span");
+      message.textContent = `Close failed: ${this.closeErrors.get(sessionId) ?? "Unknown error"}`;
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "app-dialog-button";
+      retry.textContent = "Retry close";
+      retry.addEventListener("click", () => void this.requestClosePane(sessionId).catch(() => {}));
+      status.append(message, retry);
+    }
+    container.appendChild(status);
+  }
+
+  private canCloseTarget(sessionId: string): boolean {
+    if (!contains(this.layout, sessionId)) return false;
+    if (this.paneStates.get(sessionId) === "closing") return false;
+    const remaining = leaves(this.layout).filter((id) => this.paneStates.get(id) !== "closing");
+    return remaining.length > 1;
+  }
+
+  private refreshCloseButtons(): void {
+    for (const [id, container] of this.leafEls) {
+      const button = container.querySelector<HTMLButtonElement>(".pane-close");
+      if (!button) continue;
+      const isActive = contains(this.layout, id);
+      const disabled = !isActive || !this.canCloseTarget(id);
+      button.disabled = disabled;
+      button.title = disabled ? this.closeDisabledReason(id) : "Close pane";
+    }
+  }
+
+  private closeDisabledReason(sessionId: string): string {
+    if (!contains(this.layout, sessionId)) return "Pane is not in the active project";
+    if (this.paneStates.get(sessionId) === "closing") return "Pane is already closing";
+    return "Keep at least one pane open";
+  }
+
+  private emitCommandState(): void {
+    const snapshot = this.commandState;
+    for (const listener of this.commandStateListeners) listener(snapshot);
   }
 
   // MARK: - Public commands (shared by the toolbar + the keyboard chords)
@@ -509,9 +662,9 @@ export class Workstation {
     this.split(focused, undefined);
   }
 
-  /** Close the focused pane (with the same confirm prompt as Ctrl+Alt+W). */
-  closePane(): void {
-    this.closePaneById(this.router.focusedSessionId, { confirm: true });
+  closePane(): Promise<void> {
+    const target = this.router.focusedSessionId;
+    return target === null ? Promise.resolve() : this.requestClosePane(target);
   }
 
   /** Toggle zoom on the focused pane (≙ Ctrl+Alt+Z). */
@@ -674,6 +827,8 @@ export class Workstation {
       zoomedId: this.zoomedId,
       leafIds: new Set(leaves(this.layout)),
     });
+    this.refreshCloseButtons();
+    this.emitCommandState();
   }
 
   /**
@@ -694,6 +849,8 @@ export class Workstation {
         this.panes.get(focus)?.focus();
       }
       this.onActiveProjectChange?.(project);
+      this.refreshCloseButtons();
+      this.emitCommandState();
       return;
     }
 
@@ -762,6 +919,8 @@ export class Workstation {
     // are durable immediately, and notify chrome of the new active project.
     this.persistNow();
     this.onActiveProjectChange?.(project);
+    this.refreshCloseButtons();
+    this.emitCommandState();
   }
 
   /**
@@ -776,8 +935,27 @@ export class Workstation {
   deleteProject(
     projectId: string,
     fallback: { project: Project; spawnFor: () => SpawnConfig } | null,
-  ): void {
+  ): Promise<void> {
+    const existing = this.projectDeleteOperations.get(projectId);
+    if (existing) return existing;
+    const operation = this.performProjectDelete(projectId, fallback);
+    const tracked = operation.finally(() => {
+      if (this.projectDeleteOperations.get(projectId) === tracked) {
+        this.projectDeleteOperations.delete(projectId);
+      }
+    });
+    this.projectDeleteOperations.set(projectId, tracked);
+    return tracked;
+  }
+
+  private async performProjectDelete(
+    projectId: string,
+    fallback: { project: Project; spawnFor: () => SpawnConfig } | null,
+  ): Promise<void> {
     const isActive = projectId === this.activeProjectId;
+    const arr = this.arrangements.get(projectId);
+    const targetIds = new Set(isActive ? leaves(this.layout) : (arr?.leafIds ?? []));
+    const allowActiveWithoutFallback = isActive && fallback === null;
 
     // (A) Deleting the ACTIVE project: switch to the surviving fallback FIRST so
     // this.layout/activeProjectId re-point at it and the deleted project's tiles
@@ -789,13 +967,40 @@ export class Workstation {
 
     // (B,C) Nuke the deleted project's whole tree directly (NOT via removing()/
     // removePane — we drop every leaf it owns, not collapse a sibling).
-    const arr = this.arrangements.get(projectId);
     if (arr) {
-      for (const id of arr.leafIds) {
+      const targets = [...targetIds].map((id) => {
         const pane = this.panes.get(id);
-        // Deleting a project is an EXPLICIT teardown → reap each tmux session.
-        pane?.dispose({ reap: true });
+        if (!pane) {
+          return Promise.reject(new ProjectDeleteStateError(
+            `Pane ${id} is unavailable. The project was kept; retry deletion.`,
+          ));
+        }
+        return pane.close({ reap: true });
+      });
+      const results = await Promise.allSettled(targets);
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed?.status === "rejected") {
+        if (failed.reason instanceof Error) throw failed.reason;
+        throw new ProjectDeleteStateError(String(failed.reason));
+      }
+
+      const current = this.arrangements.get(projectId);
+      const currentIds = new Set(
+        this.activeProjectId === projectId ? leaves(this.layout) : (current?.leafIds ?? []),
+      );
+      const targetSetChanged = current !== arr || currentIds.size !== targetIds.size ||
+        [...currentIds].some((id) => !targetIds.has(id));
+      if (targetSetChanged || (this.activeProjectId === projectId && !allowActiveWithoutFallback)) {
+        throw new ProjectDeleteStateError(
+          "The project changed while deletion was running. It was kept; retry to close the current panes.",
+        );
+      }
+
+      for (const id of targetIds) {
         this.panes.delete(id);
+        this.paneStates.delete(id);
+        this.closeErrors.delete(id);
+        this.delayedCloseIds.delete(id);
         this.router.unregister(id);
         this.leafEls.get(id)?.remove();
         this.leafEls.delete(id);
@@ -811,6 +1016,8 @@ export class Workstation {
     if (isActive && fallback === null) {
       this.activeProjectId = null;
     }
+    this.refreshCloseButtons();
+    this.emitCommandState();
   }
 
   /** Look up the live pane for a session id (read-only; used by the file panel
@@ -834,12 +1041,37 @@ export class Workstation {
     return this.fontSize;
   }
 
+  get commandState(): WorkstationCommandState {
+    const focusedId = this.router.focusedSessionId;
+    const disabledReason =
+      focusedId === null
+        ? "No pane is focused"
+        : this.canCloseTarget(focusedId)
+          ? null
+          : this.closeDisabledReason(focusedId);
+    return {
+      canClose: disabledReason === null,
+      disabledReason,
+      focusedId,
+      isZoomed: focusedId !== null && this.zoomedId === focusedId,
+      paneStates: Object.freeze(Object.fromEntries(this.paneStates)),
+    };
+  }
+
+  subscribeCommandState(listener: (state: WorkstationCommandState) => void): () => void {
+    this.commandStateListeners.add(listener);
+    listener(this.commandState);
+    return () => this.commandStateListeners.delete(listener);
+  }
+
   dispose(): void {
     this.disposeShortcuts?.();
     this.disposeShortcuts = null;
     this.resizeObserver.disconnect();
-    for (const pane of this.panes.values()) pane.dispose();
+    for (const pane of this.panes.values()) void pane.dispose();
     this.panes.clear();
+    this.paneStates.clear();
+    this.commandStateListeners.clear();
   }
 }
 
@@ -861,13 +1093,7 @@ export interface BootstrapResult {
 }
 
 export async function bootstrapCatalog(): Promise<BootstrapResult> {
-  let catalog: Catalog = { projects: [] };
-  try {
-    catalog = await loadCatalog();
-  } catch (err) {
-    // Backend not present yet (untyped invoke) or no catalog — start fresh.
-    console.warn("load_catalog failed; starting with a fresh local pane:", err);
-  }
+  const catalog = await loadCatalog();
 
   const project = catalog.projects[0];
   if (project && project.pane_layout) {
@@ -892,7 +1118,10 @@ export async function bootstrapCatalog(): Promise<BootstrapResult> {
     layout,
     focusedId: rootId,
     fontSize: FONT_DEFAULT,
-    catalog: { projects: catalog.projects.length > 0 ? catalog.projects : [freshProject] },
+    catalog: {
+      ...catalog,
+      projects: catalog.projects.length > 0 ? catalog.projects : [freshProject],
+    },
     project: freshProject,
   };
 }
