@@ -1,82 +1,88 @@
-// Right-click copy/paste decision for a terminal pane (PuTTY-style): a
-// right-click made WITH a selection COPIES it (and clears the selection); one
-// made with no selection PASTES the clipboard at the cursor. PURE (no DOM, no
-// xterm, no Tauri) — the terminal surface and clipboard are injected — so the
-// decision is unit-tested without a browser. `pane.ts` wires the real `Terminal`
-// + the `ipc.ts` clipboard helpers into it from a `contextmenu` listener.
+import { cliOwnsContextMenu } from "./clipboard";
 
-// The `.ts` extension is explicit (allowImportingTsExtensions, and vite resolves
-// it) because this module is loaded DIRECTLY by `node --test`, whose ESM
-// resolver does not do extensionless lookups. Every other import in `src/` is a
-// type-only import or lives in a browser-only module, so this is the first place
-// it matters.
-import { normalizePaste } from "./paste.ts";
-
-/** The slice of xterm's Terminal this needs (selection read + clear + paste).
- *
- *  `hasSelection` is deliberately ABSENT: the copy-vs-paste decision must come
- *  from the caller's mousedown SNAPSHOT (see `RightClickGesture`), never from a
- *  live read, and omitting the method makes that a compile-time guarantee. */
-export interface TerminalSurface {
-  getSelection(): string;
-  clearSelection(): void;
-  /** xterm's paste — wraps in bracketed-paste markers when the app enabled it. */
-  paste(text: string): void;
+interface ClipboardMenuActions {
+  isActive(): boolean;
+  tracking(): boolean;
+  focus(): void;
+  copy(): void;
+  paste(): void;
+  nativePaste(text: string): void;
+  cancel(): void;
 }
 
-/** The clipboard side (ipc.ts `clipboardWriteText` / `clipboardReadText`). */
-export interface ClipboardIO {
-  write(text: string): Promise<boolean>;
-  read(): Promise<string | null>;
-}
-
-/**
- * State captured at the instant the right button went DOWN.
- *
- * Why a snapshot: tmux runs with `set -g mouse on`, so the right-button press
- * itself can create or alter a selection inside xterm before `contextmenu`
- * fires. Reading `hasSelection()` at contextmenu time therefore flipped an
- * intended PASTE into a COPY — the user's "right-click pastes the wrong thing /
- * drags instead". `pane.ts` additionally swallows the right button in the
- * capture phase so xterm's SelectionService never sees it; this snapshot is the
- * second layer, and the one that survives any path we failed to intercept.
- */
-export interface RightClickGesture {
-  hadSelectionAtPress: boolean;
-}
-
-export type RightClickResult = "copied" | "pasted" | "noop";
-
-/**
- * Resolve a right-click on the terminal to copy / paste / nothing:
- *  - `hadSelectionAtPress` → copy the selection to the clipboard, then clear it
- *    (so a second right-click pastes) → "copied" (or "noop" if the selection
- *    turned out to be empty — still cleared);
- *  - otherwise → paste the clipboard text at the cursor via `term.paste`
- *    (bracketed-paste aware, CRLF-normalized — see paste.ts) → "pasted" (or
- *    "noop" if the clipboard was empty, or held nothing but NULs).
- *
- * The branch is decided BEFORE the first `await`, so a selection appearing
- * while the async clipboard read is in flight can no longer change the outcome.
- */
-export async function handleRightClick(
-  term: TerminalSurface,
-  clip: ClipboardIO,
-  gesture: RightClickGesture,
-): Promise<RightClickResult> {
-  if (gesture.hadSelectionAtPress) {
-    const sel = term.getSelection();
-    if (sel) await clip.write(sel);
-    term.clearSelection();
-    return sel ? "copied" : "noop";
-  }
-  const raw = await clip.read();
-  // Normalize before the emptiness test: a clipboard holding only CR/NUL noise
-  // normalizes to "" and must be a no-op rather than a phantom Enter.
-  const text = raw ? normalizePaste(raw) : "";
-  if (text) {
-    term.paste(text);
-    return "pasted";
-  }
-  return "noop";
+/** Right-click opens explicit actions; it never reads or writes the clipboard. */
+export function installClipboardMenu(container: HTMLElement, actions: ClipboardMenuActions): () => void {
+  const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+  let menu: HTMLDivElement | null = null;
+  const close = (): void => { menu?.remove(); menu = null; };
+  const terminalEvent = (event: Event): boolean =>
+    event.target instanceof Element && !!event.target.closest(".xterm");
+  const down = (event: MouseEvent): void => {
+    if (!terminalEvent(event) || event.button !== 2) return;
+    if (!cliOwnsContextMenu(actions.tracking(), event, isMac)) {
+      event.preventDefault(); event.stopPropagation();
+    }
+    actions.focus();
+  };
+  const context = (event: MouseEvent): void => {
+    if (!terminalEvent(event)) return;
+    // Stop xterm's context handler relocating/selecting its hidden textarea.
+    // CLI-owned mouse press/release reports still pass untouched.
+    event.preventDefault(); event.stopPropagation(); close();
+    if (cliOwnsContextMenu(actions.tracking(), event, isMac)) return;
+    actions.focus();
+    menu = document.createElement("div");
+    menu.className = "terminal-clipboard-menu";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "Terminal clipboard");
+    for (const [label, activate] of [["Copy", actions.copy], ["Paste", actions.paste]] as const) {
+      const button = document.createElement("button");
+      button.type = "button"; button.textContent = label;
+      button.setAttribute("role", "menuitem");
+      button.addEventListener("click", () => {
+        close();
+        if (!actions.isActive()) return;
+        actions.focus(); activate();
+      });
+      menu.append(button);
+    }
+    menu.addEventListener("keydown", event => {
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); actions.focus(); }
+      if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        const buttons = Array.from(menu!.querySelectorAll("button"));
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+          : (index + (event.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length;
+        buttons[next].focus();
+      }
+      if (event.key === "Tab") close();
+    });
+    document.body.append(menu);
+    const rect = container.getBoundingClientRect();
+    menu.style.left = `${Math.max(0, Math.min(event.clientX || rect.left, window.innerWidth - menu.offsetWidth))}px`;
+    menu.style.top = `${Math.max(0, Math.min(event.clientY || rect.top, window.innerHeight - menu.offsetHeight))}px`;
+    menu.querySelector("button")!.focus();
+  };
+  const paste = (event: ClipboardEvent): void => {
+    if (!terminalEvent(event)) return;
+    // OS/mobile menu paste is user-authorized. Consume before xterm's listeners.
+    event.preventDefault(); event.stopPropagation();
+    if (event.clipboardData) actions.nativePaste(event.clipboardData.getData("text/plain"));
+  };
+  const outside = (event: Event): void => { if (menu && event.target instanceof Node && !menu.contains(event.target)) close(); };
+  const blur = (): void => { close(); actions.cancel(); };
+  container.addEventListener("mousedown", down, true);
+  container.addEventListener("contextmenu", context, true);
+  container.addEventListener("paste", paste, true);
+  document.addEventListener("pointerdown", outside, true);
+  window.addEventListener("blur", blur);
+  return () => {
+    close();
+    container.removeEventListener("mousedown", down, true);
+    container.removeEventListener("contextmenu", context, true);
+    container.removeEventListener("paste", paste, true);
+    document.removeEventListener("pointerdown", outside, true);
+    window.removeEventListener("blur", blur);
+  };
 }

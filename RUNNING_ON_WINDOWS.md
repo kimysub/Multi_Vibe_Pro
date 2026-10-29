@@ -127,3 +127,5 @@ cargo build --manifest-path src-tauri/Cargo.toml
   `rustup default stable`.
 - **Frontend-only iteration**: `npm run dev` serves the UI at `localhost:1420`, but the
   terminal needs the Rust backend — use `npm run tauri dev` for the full app.
+
+See [terminal clipboard controls](docs/terminal-clipboard.md) for copy/paste shortcuts, buttons, and CLI mouse ownership.

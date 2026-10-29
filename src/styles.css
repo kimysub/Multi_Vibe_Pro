@@ -540,6 +540,37 @@ body {
   overflow: visible;
 }
 
+.clipboard-button { min-width: 52px; }
+.terminal-clipboard-menu {
+  position: fixed; z-index: 200; display: flex; flex-direction: column;
+  min-width: 150px; padding: 4px; border: 1px solid #666; border-radius: 6px;
+  background: #252525; box-shadow: 0 6px 20px #0008;
+}
+.terminal-clipboard-menu button {
+  color: #eee; background: transparent; border: 0; text-align: left;
+  min-height: 44px; padding: 8px 14px; cursor: pointer; font: inherit;
+}
+.terminal-clipboard-menu button:focus-visible, .terminal-clipboard-menu button:hover { background: #384c68; }
+.terminal-clipboard-status {
+  position: absolute; z-index: 10; bottom: 8px; left: 8px; right: 8px;
+  width: fit-content; max-width: calc(100% - 32px); padding: 8px;
+  background: #252525; color: #eee; border: 1px solid #666; border-radius: 5px;
+  font: 0.75rem/1.5 system-ui, sans-serif; pointer-events: none;
+}
+.copy-text-dialog {
+  width: min(720px, calc(100vw - 32px)); max-height: calc(100dvh - 32px);
+  box-sizing: border-box; padding: 16px; border: 1px solid #666; border-radius: 8px;
+  background: #1e1e1e; color: #eee; font: 0.875rem/1.5 system-ui, sans-serif;
+}
+.copy-text-dialog::backdrop { background: #0009; }
+.copy-text-dialog h2 { margin-top: 0; font-size: 1.1rem; }
+.copy-text-dialog textarea {
+  width: 100%; height: min(45dvh, 360px); box-sizing: border-box; resize: vertical;
+  color: inherit; background: #101010; padding: 8px; border: 1px solid #777;
+  font: 14px/1.5 monospace; user-select: text; -webkit-user-select: text;
+}
+.copy-text-dialog > div { display: flex; gap: 8px; flex-wrap: wrap; }
+.copy-text-dialog button { min-height: 44px; }
 .toolbar-button {
   padding: 4px 10px;
   border: 1px solid #3b3b3b;
@@ -618,7 +649,9 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-width: max-content;
+  flex-wrap: wrap;
+  box-sizing: border-box;
+  width: min(320px, calc(100vw - 16px));
   padding: 8px;
   border: 1px solid #3b3b3b;
   border-radius: 6px;
@@ -1847,3 +1880,6 @@ body.divider-dragging-vertical * {
     transform: none;
   }
 }
+
+/* Clipboard controls remain available in the compact toolbar. */
+.clipboard-button { min-height: 44px; }

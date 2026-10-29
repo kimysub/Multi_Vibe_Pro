@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test:unit": "node --test \"tests/**/*.test.ts\"",
     "test:ui": "playwright test",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test:clipboard": "playwright test --config playwright.clipboard.config.ts"
   },
   "dependencies": {
     "@codemirror/lang-javascript": "^6.2.5",

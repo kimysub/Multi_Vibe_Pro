@@ -10,6 +10,9 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+validation/clipboard/
+test-results/
+playwright-report/
 *.local
 
 # OMC orchestration state (plans, prd, progress, logs) — not source

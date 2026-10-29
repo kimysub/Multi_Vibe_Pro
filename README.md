@@ -92,3 +92,5 @@ docs/windows-port-plan.md   the full milestone plan (W0–W8) + ADR
 ## License
 
 TBD.
+
+See [terminal clipboard controls](docs/terminal-clipboard.md) for copy/paste shortcuts, buttons, and CLI mouse ownership.

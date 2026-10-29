@@ -103,6 +103,8 @@ export interface WorkstationCommands {
   newPane(): void;
   closePane(): Promise<void>;
   zoom(): void;
+  copyFocusedSelection(): Promise<boolean>;
+  pasteIntoFocused(): Promise<number>;
 }
 
 class ProjectDeleteStateError extends Error {
@@ -170,6 +172,7 @@ export class Workstation {
     this.root.classList.add("workstation");
 
     this.router.onFocusChange((id) => {
+      for (const pane of this.panes.values()) pane.cancelPendingPaste();
       this.applyFocusStyles(id);
       this.persistNow();
       this.emitCommandState();
@@ -223,6 +226,7 @@ export class Workstation {
       withSshPersistence(spawn, sessionId),
       {
         onRequestFocus: (id) => this.router.focus(id),
+        isActive: () => this.router.focusedSessionId === sessionId && this.leafEls.get(sessionId)?.style.display !== "none",
         onStateChange: (id, state) => this.updatePaneState(id, state),
         onCloseDelayed: (id) => {
           this.delayedCloseIds.add(id);
@@ -678,7 +682,7 @@ export class Workstation {
   copyFocusedSelection(): Promise<boolean> {
     const pane = this.paneFor(this.router.focusedSessionId);
     if (!pane) return Promise.resolve(false);
-    return pane.copySelection();
+    return pane.copySelection(true);
   }
 
   /** Paste the clipboard into the focused pane (≙ Ctrl+Shift+V). Delegates to
