@@ -10,6 +10,7 @@ import { catalogLoadRecovery, saveCatalog } from "../ipc.ts";
 import type { Catalog, Project } from "../ipc.ts";
 import { addProject, replaceProject, removeProject, moveProject } from "./projectMutations.ts";
 import { CatalogPersistence } from "./persistenceNotice.ts";
+import { startupProject } from "./catalogPreferences.ts";
 import type { CatalogPersistenceOptions, PersistenceState } from "./persistenceNotice.ts";
 
 export type { PersistenceState } from "./persistenceNotice.ts";
@@ -68,7 +69,7 @@ export class CatalogStore {
   ) {
     this.catalog = catalog;
     this.selectedId =
-      selectedId ?? (catalog.projects.length > 0 ? catalog.projects[0].id : null);
+      selectedId ?? startupProject(catalog)?.id ?? null;
     this.persistence = new CatalogPersistence({
       save: options.save ?? ((snapshot, allowRecoveryOverwrite) =>
         saveCatalog(snapshot, allowRecoveryOverwrite)),
@@ -96,6 +97,13 @@ export class CatalogStore {
 
   select(id: string | null): void {
     this.selectedId = id;
+    if (this.catalog.last_project_id !== id) this.save();
+  }
+
+  setTerminalFontSize(size: number): void {
+    if (!Number.isFinite(size) || this.catalog.terminal_font_size === size) return;
+    this.catalog = { ...this.catalog, terminal_font_size: size };
+    this.save();
   }
 
   /** The persisted terminal-font override (null = default D2Coding stack). */
@@ -240,6 +248,7 @@ export class CatalogStore {
   }
 
   private save(): void {
+    this.catalog = { ...this.catalog, last_project_id: this.selectedId };
     this.persistence.requestSave(this.catalog);
   }
 }

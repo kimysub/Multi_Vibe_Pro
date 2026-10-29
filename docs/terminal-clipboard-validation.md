@@ -9,7 +9,8 @@ that PRs #2 and #3 were included. They are included in main, not that desktop br
 
 ## Main-based port checks
 
-- `npm run test:unit`: 189 passed.
+- `npm run test:unit`: 192 passed, including immutable-bridge fixture isolation
+  and desktop startup preference compatibility.
 - `npm run build`: passed with the existing large-chunk advisory.
 - Existing Chromium/WebKit UI suite: 88 passed.
 - Clipboard suite with real xterm and mocked IPC/clipboard: 8 passed, including
@@ -35,3 +36,15 @@ Environment: Windows 10 build 19045, Node 24.19.0, Edge 155.0.4283.62,
 Playwright 1.63.0. The clipboard spec is in the existing `tests/ui` directory, so
 GitHub Actions discovers it in the existing Windows/macOS and Chromium/WebKit
 matrix without any workflow or token-scope changes.
+
+## Desktop upgrade compatibility
+
+The phase-branch desktop and upstream main differ in product code, not only docs
+or tests. The final main-based build must be checked independently before replacing
+a desktop build. The catalog now retains/restores `last_project_id` and
+`terminal_font_size`, including on unrelated saves, so these existing desktop
+preferences are not silently removed during that move. Synthetic unit/native
+fixtures cover the preference path; real user catalog values are not test inputs.
+
+See [native fixture isolation](clipboard-test-isolation.md) for the earlier test
+instrumentation error, its effect, and fail-closed regression coverage.

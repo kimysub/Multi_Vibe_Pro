@@ -14,6 +14,11 @@ use crate::model::Project;
 pub struct Catalog {
     #[serde(default)]
     pub projects: Vec<Project>,
+    /// Retain desktop preferences when moving between supported app branches.
+    #[serde(default)]
+    pub last_project_id: Option<String>,
+    #[serde(default)]
+    pub terminal_font_size: Option<f64>,
     /// App-wide terminal font-family override picked in the toolbar.
     /// None/absent = the frontend's default bundled-D2Coding stack.
     #[serde(default)]
@@ -116,6 +121,20 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_startup_preferences_survive_catalog_round_trip() {
+        let original = serde_json::json!({
+            "projects": [], "last_project_id": "synthetic-project", "terminal_font_size": 19
+        });
+        let catalog: Catalog = serde_json::from_value(original).expect("desktop catalog");
+        let encoded = serde_json::to_value(&catalog).expect("saved catalog");
+        assert_eq!(encoded["last_project_id"], "synthetic-project");
+        assert_eq!(encoded["terminal_font_size"], 19.0);
+        let legacy: Catalog = serde_json::from_str("{\"projects\":[]}").expect("legacy catalog");
+        assert!(legacy.last_project_id.is_none());
+        assert!(legacy.terminal_font_size.is_none());
+    }
 
     #[test]
     fn android_catalog_migration_preserves_legacy_and_existing_destination() {

@@ -44,6 +44,7 @@ import { PaneRouter } from "./router";
 import { installShortcuts, ChordAction } from "./shortcuts";
 import { loadCatalog, Catalog, Project } from "./ipc";
 import { freshLocalProject } from "./ui/projectMutations";
+import { startupProject, startupFontSize } from "./ui/catalogPreferences";
 import { confirmDialog } from "./ui/dialog";
 import type { PaneLifecycleState } from "./term/lifecycle";
 
@@ -1099,7 +1100,8 @@ export interface BootstrapResult {
 export async function bootstrapCatalog(): Promise<BootstrapResult> {
   const catalog = await loadCatalog();
 
-  const project = catalog.projects[0];
+  const project = startupProject(catalog);
+  const fontSize = startupFontSize(catalog, FONT_DEFAULT, FONT_MIN, FONT_MAX);
   if (project && project.pane_layout) {
     try {
       const layout = fromJSON(project.pane_layout);
@@ -1108,7 +1110,7 @@ export async function bootstrapCatalog(): Promise<BootstrapResult> {
         project.focused_session_id && ids.includes(project.focused_session_id)
           ? project.focused_session_id
           : ids[0] ?? null;
-      return { layout, focusedId, fontSize: FONT_DEFAULT, catalog, project };
+      return { layout, focusedId, fontSize, catalog, project };
     } catch (err) {
       console.warn("saved pane_layout malformed; starting fresh:", err);
     }
@@ -1121,7 +1123,7 @@ export async function bootstrapCatalog(): Promise<BootstrapResult> {
   return {
     layout,
     focusedId: rootId,
-    fontSize: FONT_DEFAULT,
+    fontSize,
     catalog: {
       ...catalog,
       projects: catalog.projects.length > 0 ? catalog.projects : [freshProject],

@@ -113,14 +113,14 @@ async function boot(): Promise<void> {
   // project-aware). The reconcile lives in the pure `reconcileArrangementIntoProject`
   // helper so the catalog single-source path and tests share it. The StatusBar
   // pane-count update (added by the status-bar work) is preserved here, adapted
-  // to the per-call `layout`. (fontSize was never persisted to the catalog and
-  // stays that way.)
+  // to the per-call `layout`. Retain the desktop terminal size in the same store.
   const persist = (
     projectId: string,
     nextLayout: PaneLayout,
     nextFocusedId: string | null,
-    _fontSize: number,
+    nextFontSize: number,
   ): void => {
+    store.setTerminalFontSize(nextFontSize);
     store.mutateProject(projectId, (p) =>
       reconcileArrangementIntoProject(p, nextLayout, nextFocusedId),
     );
