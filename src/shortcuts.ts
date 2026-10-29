@@ -278,6 +278,14 @@ export function installShortcuts(
     if (isShortcutBlocked(event, composition, options.isModalOpen)) return;
     const action = resolveChord(event);
     if (action === null) return; // not ours — let the terminal have it
+    if (action === "copy-selection" || action === "paste-clipboard") {
+      // Own the gesture even on permission/readiness failure; neither xterm nor
+      // the browser may run a second clipboard action. Ignore key auto-repeat.
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) onAction(action);
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     onAction(action);

@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 
 import type { Catalog, Project } from "../src/ipc.ts";
 import { CatalogStore } from "../src/ui/catalogStore.ts";
+import { startupProject, startupFontSize } from "../src/ui/catalogPreferences.ts";
 import {
   makeProject,
   makeLocalProject,
@@ -44,6 +45,30 @@ function sampleProject(overrides: Partial<Project> = {}): Project {
     ...overrides,
   };
 }
+
+test("desktop startup preferences restore and survive unrelated catalog saves", async () => {
+  const projects = [sampleProject(), sampleProject({ id: "p2", name: "Second" })];
+  const catalog: Catalog = { projects, last_project_id: "p2", terminal_font_size: 19 };
+  assert.equal(startupProject(catalog)?.id, "p2");
+  assert.equal(startupFontSize(catalog, 13, 8, 28), 19);
+  assert.equal(startupProject({ ...catalog, last_project_id: "deleted" })?.id, "p1");
+  assert.equal(startupFontSize({ ...catalog, terminal_font_size: NaN }, 13, 8, 28), 13);
+  assert.equal(startupFontSize({ ...catalog, terminal_font_size: 300 }, 13, 8, 28), 28);
+  const saved: Catalog[] = [];
+  const store = new CatalogStore(catalog, null, { save: async snapshot => {
+    saved.push(structuredClone(snapshot)); return { preserved_catalog_path: null };
+  }});
+  assert.equal(store.selectedProjectId, "p2");
+  store.setSidebarCollapsed(true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(saved.at(-1)?.last_project_id, "p2");
+  assert.equal(saved.at(-1)?.terminal_font_size, 19);
+  store.select("p1");
+  store.setTerminalFontSize(20);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(saved.at(-1)?.last_project_id, "p1");
+  assert.equal(saved.at(-1)?.terminal_font_size, 20);
+});
 
 test("SSH shell mode survives create, edit, duplicate and layout reconciliation", () => {
   const project = makeProject({

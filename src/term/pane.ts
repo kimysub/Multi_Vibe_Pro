@@ -18,10 +18,11 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { isTauriAvailable, clipboardWriteText, clipboardReadText } from "../ipc";
 import { insertTextForTodo } from "../ui/todoDrag";
-import { handleRightClick } from "./contextMenu";
-import { handleSelectionCopy } from "./selectionCopy";
+import { installClipboardMenu } from "./contextMenu";
+import { TerminalClipboard, clipboardMessage, type ClipboardResult } from "./clipboard";
+import { openCopyTextDialog } from "../ui/copyTextDialog";
+import { hasVisibleDialog } from "../ui/dialogVisibility";
 import { ImeTrace } from "./imeTrace";
-import { normalizePaste, countPasteLines } from "./paste";
 import { shouldDetachWebgl } from "./webglPolicy";
 import { shouldDeferRebuild } from "./rebuildDefer";
 import { buildTerminalOptions } from "./terminalOptions";
@@ -155,6 +156,7 @@ export interface PaneCallbacks {
   onRequestFocus: (sessionId: string) => void;
   onStateChange?: (sessionId: string, state: PaneLifecycleState) => void;
   onCloseDelayed?: (sessionId: string) => void;
+  isActive?: () => boolean;
 }
 
 /**
@@ -178,6 +180,12 @@ export class Pane {
   private readonly onRequestFocus: (sessionId: string) => void;
   private readonly backend: PaneBackend;
   private readonly hasInjectedBackend: boolean;
+  private readonly isActive: () => boolean;
+  private readonly clipboard: TerminalClipboard;
+  private clipboardEpoch = 0;
+  private clipboardStatus: HTMLElement | null = null;
+  private clipboardStatusTimer: number | null = null;
+  private closeCopyDialog: (() => void) | null = null;
 
   private readonly lifecycle: PaneLifecycle;
   private fontSize: number = FONT_DEFAULT;
@@ -251,17 +259,6 @@ export class Pane {
   /** Set once the resurrection cap is hit, so we stop looping on a server that
    *  keeps re-sending a poison sequence. */
   private parserRecoveryGaveUp = false;
-  /** Mouse-gesture state for the copy/paste misfire fix (see the mousedown
-   *  listeners in the constructor). `leftDownAt` is the button-0 press origin
-   *  used to measure drag distance; `hadSelectionAtPress` is the button-2
-   *  snapshot that decides copy-vs-paste. */
-  private leftDownAt: { x: number; y: number } | null = null;
-  private hadSelectionAtPress = false;
-  /** The last string THIS pane put on the clipboard, so a repeated copy of the
-   *  same text skips the OS round-trip. Deliberately per-pane and not
-   *  invalidated when another app changes the clipboard — the cost of being
-   *  wrong is one skipped write of text the user already copied. */
-  private lastClipboardWrite: string | null = null;
   /** App-wide WebGL-loss escalation hook (module-level registry below). Arrow
    *  field = stable identity for add/delete, same pattern as
    *  `checkWedgeAfterError`. Applies the SAME policy as the user toggle: a pane
@@ -319,6 +316,26 @@ export class Pane {
       },
       onCloseDelayed: () => callbacks.onCloseDelayed?.(this.sessionId),
     });
+    this.isActive = callbacks.isActive ?? (() => true);
+    this.clipboard = new TerminalClipboard(
+      { write: clipboardWriteText, read: clipboardReadText },
+      () => {
+        const term = this.term, backend = this.lifecycle.backendId;
+        const epoch = this.clipboardEpoch;
+        const focusOwner = document.activeElement;
+        const isCurrent = () => !this.disposed && !this.closed && !this.isComposing &&
+          this.isActive() && this.lifecycle.state === "open" && backend !== null &&
+          this.lifecycle.backendId === backend && this.term === term &&
+          this.clipboardEpoch === epoch &&
+          (document.activeElement === focusOwner || document.activeElement === term.textarea) &&
+          !hasVisibleDialog();
+        return { isCurrent, paste: text => {
+          this.resetMobileModifiers();
+          term.paste(text);
+          term.focus();
+        } };
+      },
+    );
     // Set BEFORE buildTerminal: otherwise every pane attaches a WebGL context and
     // a post-construction `setWebglEnabled(false)` immediately destroys it. A user
     // who turned GPU rendering off BECAUSE the window blanks would then get one
@@ -341,99 +358,15 @@ export class Pane {
     // (re-added by buildTerminal, since the textarea is recreated).
     container.addEventListener("mousedown", () => this.onRequestFocus(this.sessionId));
 
-    // CAPTURE-phase mousedown — the gesture snapshot, and the right-button gate.
-    //
-    // Right button: `preventDefault()` + `stopPropagation()` here means xterm's
-    // SelectionService NEVER sees the press, so a right-click can no longer
-    // create or extend a selection. Without this, tmux mouse mode (`set -g mouse
-    // on`, tmux/launcher.rs) let the press itself produce a selection, which
-    // flipped an intended PASTE into a COPY at contextmenu time. We snapshot
-    // `hasSelection()` BEFORE anything can perturb it and let the contextmenu
-    // handler decide from that snapshot alone.
-    //
-    // Stopping propagation also means the bubble-phase focus listener above
-    // never runs for the right button, so focus is requested explicitly here.
-    // The LEFT button path is untouched — it only records the press origin so
-    // `mouseup` can measure how far the pointer actually travelled.
-    container.addEventListener(
-      "mousedown",
-      (e) => {
-        if (e.button === 2) {
-          this.hadSelectionAtPress = this.term.hasSelection();
-          e.preventDefault();
-          e.stopPropagation();
-          this.onRequestFocus(this.sessionId);
-        } else if (e.button === 0) {
-          this.leftDownAt = { x: e.clientX, y: e.clientY };
-        }
-      },
-      { capture: true },
-    );
-
-    // Right-click = PuTTY-style copy/paste (suppress the browser menu): a
-    // selection copies + clears; no selection pastes at the cursor. Bound once
-    // on the STABLE container and reads `this.term` late-bound, so it survives a
-    // terminal resurrection.
-    container.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      // Consume the snapshot: a contextmenu with no preceding button-2 mousedown
-      // (the Windows/Linux Menu key) must not inherit a stale "had selection".
-      const hadSelectionAtPress = this.hadSelectionAtPress;
-      this.hadSelectionAtPress = false;
-      // Fire-and-forget: swallow any rejection so a disposal race (a resurrection
-      // during the `await clip.read()` window, leaving `this.term` disposed when
-      // paste runs) can't surface as an unhandled rejection — which the global
-      // error capture would otherwise log as spurious forensic noise.
-      void handleRightClick(
-        this.term,
-        { write: (t) => this.writeClipboard(t), read: clipboardReadText },
-        { hadSelectionAtPress },
-      ).catch(() => {});
+    this.disposeGestureWatch = installClipboardMenu(container, {
+      isActive: () => !this.disposed && this.isActive(),
+      tracking: () => this.term.modes.mouseTrackingMode !== "none",
+      focus: () => { this.onRequestFocus(this.sessionId); this.term.focus(); },
+      copy: () => { void this.copySelection(true); },
+      paste: () => { void this.pasteFromClipboard(); },
+      nativePaste: text => { void this.pasteFromClipboard(text); },
+      cancel: () => this.cancelPendingPaste(),
     });
-
-    // Copy-on-select (PuTTY-style): releasing a LEFT-button DRAG that left a
-    // selection copies it to the clipboard (the highlight is kept — no clear).
-    // Combined with macOptionClickForcesSelection (terminalOptions.ts) this makes
-    // ⌥Option+drag on macOS / Shift+drag on Windows a one-gesture copy even while
-    // tmux has mouse tracking on. Bound once on the STABLE container, reads
-    // `this.term` late-bound so it survives a resurrection; fire-and-forget with
-    // the same rejection-swallow rationale as the contextmenu handler above.
-    //
-    // The travelled distance is what makes it a DRAG: a plain click that xterm
-    // read as a 1-2px drag used to overwrite the clipboard silently, which is
-    // what the next right-click then pasted (selectionCopy.ts SELECTION_DRAG_MIN_PX).
-    // A release with no recorded press (drag started outside this pane) reports
-    // 0px and is treated as a click — this pane never saw the gesture begin.
-    container.addEventListener("mouseup", (e) => {
-      if (e.button !== 0) return;
-      const down = this.leftDownAt;
-      this.leftDownAt = null;
-      const movedPx = down ? Math.hypot(e.clientX - down.x, e.clientY - down.y) : 0;
-      void handleSelectionCopy(this.term, { write: (t) => this.writeClipboard(t) }, { movedPx })
-        .catch(() => {});
-    });
-
-    // Clear BOTH gesture snapshots on a window-level release, because the
-    // container's own `mouseup` never fires when the release lands outside this
-    // pane (a sibling pane, the sidebar, off-window). Without this:
-    //   * a stale `leftDownAt` from a drag that ended elsewhere makes a LATER
-    //     plain click measure hundreds of pixels of travel, pass the drag
-    //     threshold, and overwrite the clipboard — bug B again, just narrower;
-    //   * a stale `hadSelectionAtPress` from a right-press that never produced a
-    //     contextmenu makes the NEXT contextmenu (e.g. the Menu key) copy when it
-    //     should paste.
-    // Registered on `window` in the BUBBLE phase so the container's own handlers,
-    // which need the values, always run first.
-    const clearGesture = (): void => {
-      this.leftDownAt = null;
-      this.hadSelectionAtPress = false;
-    };
-    window.addEventListener("mouseup", clearGesture);
-    window.addEventListener("pointercancel", clearGesture);
-    this.disposeGestureWatch = () => {
-      window.removeEventListener("mouseup", clearGesture);
-      window.removeEventListener("pointercancel", clearGesture);
-    };
 
     // Keep the PTY size in lockstep with the container (drives window_change).
     // References `this.fit` late-bound, so it follows a resurrected terminal.
@@ -596,6 +529,7 @@ export class Pane {
     const ta = term.textarea;
     if (!ta) return;
     ta.addEventListener("compositionstart", (e) => {
+      this.cancelPendingPaste();
       this.resetMobileModifiers();
       this.imeTrace.push("compositionstart", (e as CompositionEvent).data ?? "");
     });
@@ -613,6 +547,7 @@ export class Pane {
     // diagnostic win) the abandoned composition is VISIBLE in the ring rather
     // than looking like a composition that never ended.
     ta.addEventListener("blur", () => {
+      this.cancelPendingPaste();
       this.resetMobileModifiers();
       if (!this.imeTrace.composing) return;
       this.imeTrace.push("compositionend", "<synthetic: textarea blurred>");
@@ -1240,53 +1175,53 @@ export class Pane {
     this.refit();
   }
 
-  /** Write to the OS clipboard, skipping a redundant write of text this pane
-   *  already put there. Copying the same selection twice is common (the user
-   *  re-drags to be sure), and each write is a real IPC + OS round-trip. The
-   *  cache is intentionally NOT invalidated when another app takes the
-   *  clipboard: the worst case is one skipped write of text the user just
-   *  selected, versus an OS call on every mouseup. */
-  private async writeClipboard(text: string): Promise<boolean> {
-    if (text === this.lastClipboardWrite) return true;
-    const ok = await clipboardWriteText(text);
-    if (ok) this.lastClipboardWrite = text;
-    return ok;
+  /** Called on pane/project focus changes, including switching away and back. */
+  cancelPendingPaste(): void { this.clipboardEpoch += 1; }
+
+  private reportClipboard(result: ClipboardResult): void {
+    if (this.disposed) return;
+    this.clipboardStatus ??= document.createElement("div");
+    this.clipboardStatus.className = "terminal-clipboard-status";
+    this.clipboardStatus.setAttribute("role", "status");
+    this.clipboardStatus.setAttribute("aria-live", "polite");
+    this.clipboardStatus.textContent = clipboardMessage(result);
+    this.container.append(this.clipboardStatus);
+    if (this.clipboardStatusTimer !== null) window.clearTimeout(this.clipboardStatusTimer);
+    this.clipboardStatusTimer = window.setTimeout(() => {
+      this.clipboardStatus?.remove(); this.clipboardStatus = null; this.clipboardStatusTimer = null;
+    }, 6000);
   }
 
-  /** Copy the current selection to the clipboard. Returns false when there is
-   *  nothing selected (or the clipboard channel is unavailable), so a keyboard
-   *  caller can tell the user instead of silently doing nothing.
-   *
-   *  NOTE: unlike copy-on-select this has NO drag threshold — an explicit
-   *  Ctrl+Shift+C is unambiguous intent, and the threshold exists only to
-   *  disambiguate a mouse gesture. */
-  async copySelection(): Promise<boolean> {
-    if (!this.term.hasSelection()) return false;
-    const sel = this.term.getSelection();
-    if (!sel) return false;
-    // BYPASS the dedupe cache deliberately. `lastClipboardWrite` is never
-    // invalidated when another app takes the clipboard, so re-copying the same
-    // selection after the user copied something in a browser would be SKIPPED —
-    // reporting success while the next paste yields the browser's text. That is
-    // the same "paste produced something I did not copy" class as the bug being
-    // fixed. The cache stays on the copy-on-select path, where it saves an OS
-    // round-trip on every mouseup and being wrong costs nothing.
-    const ok = await clipboardWriteText(sel);
-    if (ok) this.lastClipboardWrite = sel;
-    return ok;
+  async copySelection(chooseText = false): Promise<boolean> {
+    if (this.disposed || this.isComposing) return false;
+    const selection = this.term.getSelection();
+    if (!selection && chooseText) {
+      if (hasVisibleDialog()) return false;
+      // Snapshot only the active buffer, including retained scrollback. Joining
+      // soft-wrapped rows avoids inserting newlines into copied commands.
+      const buffer = this.term.buffer.active;
+      let text = "";
+      for (let i = 0; i < buffer.length; i++) {
+        const line = buffer.getLine(i);
+        if (!line) continue;
+        text += (i && !line.isWrapped ? "\n" : "") + line.translateToString(!buffer.getLine(i + 1)?.isWrapped);
+      }
+      this.closeCopyDialog?.();
+      this.closeCopyDialog = openCopyTextDialog(text.trimEnd(),
+        async text => clipboardMessage(await this.clipboard.copy(text)),
+        () => { if (!this.disposed && this.isActive()) this.term.focus(); });
+      return false;
+    }
+    const result = await this.clipboard.copy(selection);
+    this.reportClipboard(result);
+    return result.kind === "copied";
   }
 
-  /** Paste the clipboard at the cursor via `term.paste` (so bracketed-paste
-   *  markers are added when the remote app asked for them), CRLF-normalized for
-   *  the shell (paste.ts). Returns the number of lines pasted — 0 when the
-   *  clipboard was empty or held nothing but CR/NUL noise. */
-  async pasteFromClipboard(): Promise<number> {
-    const raw = await clipboardReadText();
-    if (!raw) return 0;
-    const text = normalizePaste(raw);
-    if (!text) return 0;
-    this.term.paste(text);
-    return countPasteLines(text);
+  /** One owner for button/shortcut and OS paste; xterm retains bracketed paste. */
+  async pasteFromClipboard(nativeText?: string): Promise<number> {
+    const result = await this.clipboard.paste(nativeText === undefined ? undefined : async () => nativeText);
+    this.reportClipboard(result);
+    return result.kind === "pasted" ? result.lines : 0;
   }
 
   /** Public input sink for the router's dispatch (e.g. a ToDo paste). */
@@ -1534,6 +1469,9 @@ export class Pane {
     this.disposeDprWatch = null;
     this.disposeGestureWatch?.();
     this.disposeGestureWatch = null;
+    this.closeCopyDialog?.();
+    this.clipboardStatus?.remove();
+    if (this.clipboardStatusTimer !== null) window.clearTimeout(this.clipboardStatusTimer);
     if (this.watchdog !== null) {
       window.clearInterval(this.watchdog);
       this.watchdog = null;

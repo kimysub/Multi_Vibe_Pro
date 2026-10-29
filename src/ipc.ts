@@ -86,6 +86,8 @@ export interface SshSpawnExtras {
 /** The whole persisted catalog. */
 export interface Catalog {
   projects: Project[];
+  last_project_id?: string | null;
+  terminal_font_size?: number | null;
   /** Terminal font-family override (a bare family name). null/absent = the
    *  default bundled-D2Coding stack. App-wide, not per-project. */
   terminal_font?: string | null;
@@ -158,7 +160,7 @@ export async function clipboardWriteText(text: string): Promise<boolean> {
  * Read text from the OS clipboard (for right-click paste). Uses the Tauri
  * clipboard-manager plugin when a backend is present; falls back to the browser
  * Clipboard API otherwise. Returns null when no clipboard channel is available
- * or it is empty — never throws.
+ * — never throws. An empty clipboard is the empty string.
  */
 export async function clipboardReadText(): Promise<string | null> {
   try {

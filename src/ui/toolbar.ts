@@ -4,6 +4,7 @@
 // keyboard shortcuts.
 
 import type { WorkstationCommands, WorkstationCommandState } from "../workstation";
+import { bindClipboardButton } from "./clipboardButton";
 
 interface ToolbarButtonSpec {
   label: string;
@@ -26,6 +27,8 @@ export interface ToolbarControls {
 }
 
 const BUTTONS: ReadonlyArray<ToolbarButtonSpec> = [
+  { label: "Copy", chord: "Ctrl+Shift+C", run: (c) => { void c.copyFocusedSelection(); } },
+  { label: "Paste", chord: "Ctrl+Shift+V", run: (c) => { void c.pasteIntoFocused(); } },
   { label: "Split |", chord: "Ctrl+Alt+D", run: (c) => c.splitHorizontal() },
   { label: "Split —", chord: "Ctrl+Alt+S", run: (c) => c.splitVertical() },
   { label: "New pane", run: (c) => c.newPane() },
@@ -60,18 +63,25 @@ export function mountToolbar(
 
   let closePane: HTMLButtonElement | null = null;
   let zoom: HTMLButtonElement | null = null;
+  const secondaryButtons: HTMLButtonElement[] = [];
   for (const spec of BUTTONS) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "toolbar-button";
+    if (spec.label === "Copy" || spec.label === "Paste") {
+      button.classList.add("toolbar-essential", "clipboard-button");
+    }
     if (spec.label === "Close pane") {
       button.classList.add("toolbar-essential", "toolbar-close-pane");
       closePane = button;
     }
     if (spec.label === "Zoom") zoom = button;
+    if (!["Copy", "Paste", "Close pane"].includes(spec.label)) secondaryButtons.push(button);
     button.textContent = spec.label;
     button.title = spec.chord ? `${spec.label} (${spec.chord})` : spec.label;
-    button.addEventListener("click", () => spec.run(commands));
+    if (spec.label === "Copy") button.title += ". No selection? Choose text from output. Ctrl+C stays with the CLI.";
+    if (spec.label === "Copy" || spec.label === "Paste") bindClipboardButton(button, () => spec.run(commands));
+    else button.addEventListener("click", () => spec.run(commands));
     container.appendChild(button);
   }
 
@@ -85,6 +95,20 @@ export function mountToolbar(
   moreContent.className = "toolbar-more-content";
   more.append(summary, moreContent);
   container.append(more);
+
+  // Keep clipboard and panel controls reachable on phones. Move the same
+  // command buttons, preserving state and listeners instead of duplicating them.
+  const compact = window.matchMedia("(max-width: 600px), (pointer: coarse)");
+  const placeSecondary = (): void => {
+    for (const button of secondaryButtons) {
+      if (compact.matches) moreContent.append(button);
+      else container.insertBefore(button, more);
+    }
+    if (!compact.matches) more.open = false;
+  };
+  compact.addEventListener("change", placeSecondary);
+  placeSecondary();
+  for (const button of secondaryButtons) button.addEventListener("click", () => { more.open = false; });
 
   if (closePane === null || zoom === null) throw new Error("Toolbar command controls missing");
   const closeReason = document.createElement("span");

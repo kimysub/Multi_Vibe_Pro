@@ -44,6 +44,7 @@ import { PaneRouter } from "./router";
 import { installShortcuts, ChordAction } from "./shortcuts";
 import { loadCatalog, Catalog, Project } from "./ipc";
 import { freshLocalProject } from "./ui/projectMutations";
+import { startupProject, startupFontSize } from "./ui/catalogPreferences";
 import { confirmDialog } from "./ui/dialog";
 import type { PaneLifecycleState } from "./term/lifecycle";
 
@@ -103,6 +104,8 @@ export interface WorkstationCommands {
   newPane(): void;
   closePane(): Promise<void>;
   zoom(): void;
+  copyFocusedSelection(): Promise<boolean>;
+  pasteIntoFocused(): Promise<number>;
 }
 
 class ProjectDeleteStateError extends Error {
@@ -170,6 +173,7 @@ export class Workstation {
     this.root.classList.add("workstation");
 
     this.router.onFocusChange((id) => {
+      for (const pane of this.panes.values()) pane.cancelPendingPaste();
       this.applyFocusStyles(id);
       this.persistNow();
       this.emitCommandState();
@@ -223,6 +227,7 @@ export class Workstation {
       withSshPersistence(spawn, sessionId),
       {
         onRequestFocus: (id) => this.router.focus(id),
+        isActive: () => this.router.focusedSessionId === sessionId && this.leafEls.get(sessionId)?.style.display !== "none",
         onStateChange: (id, state) => this.updatePaneState(id, state),
         onCloseDelayed: (id) => {
           this.delayedCloseIds.add(id);
@@ -678,7 +683,7 @@ export class Workstation {
   copyFocusedSelection(): Promise<boolean> {
     const pane = this.paneFor(this.router.focusedSessionId);
     if (!pane) return Promise.resolve(false);
-    return pane.copySelection();
+    return pane.copySelection(true);
   }
 
   /** Paste the clipboard into the focused pane (≙ Ctrl+Shift+V). Delegates to
@@ -1095,7 +1100,8 @@ export interface BootstrapResult {
 export async function bootstrapCatalog(): Promise<BootstrapResult> {
   const catalog = await loadCatalog();
 
-  const project = catalog.projects[0];
+  const project = startupProject(catalog);
+  const fontSize = startupFontSize(catalog, FONT_DEFAULT, FONT_MIN, FONT_MAX);
   if (project && project.pane_layout) {
     try {
       const layout = fromJSON(project.pane_layout);
@@ -1104,7 +1110,7 @@ export async function bootstrapCatalog(): Promise<BootstrapResult> {
         project.focused_session_id && ids.includes(project.focused_session_id)
           ? project.focused_session_id
           : ids[0] ?? null;
-      return { layout, focusedId, fontSize: FONT_DEFAULT, catalog, project };
+      return { layout, focusedId, fontSize, catalog, project };
     } catch (err) {
       console.warn("saved pane_layout malformed; starting fresh:", err);
     }
@@ -1117,7 +1123,7 @@ export async function bootstrapCatalog(): Promise<BootstrapResult> {
   return {
     layout,
     focusedId: rootId,
-    fontSize: FONT_DEFAULT,
+    fontSize,
     catalog: {
       ...catalog,
       projects: catalog.projects.length > 0 ? catalog.projects : [freshProject],

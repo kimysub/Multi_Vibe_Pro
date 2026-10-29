@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Isolated clipboard fixture</title></head>
+<body>
+  <!-- Production pre-mounts its confirmation dialog while it is hidden. -->
+  <div role="dialog" hidden><button>Hidden confirmation</button></div>
+  <div id="shell">
+    <div id="toolbar"></div>
+    <aside id="sidebar"></aside>
+    <button id="sidebar-toggle" class="sidebar-toggle" type="button" aria-label="Toggle sidebar"></button>
+    <div id="sidebar-resizer" class="sidebar-resizer"></div>
+    <main id="center"><div id="terminal"></div></main>
+    <aside id="file-panel" hidden></aside><div id="status-bar">Synthetic terminal — no process or OS clipboard</div>
+  </div>
+  <script type="module" src="./clipboardFixture.ts"></script>
+</body>
+</html>
