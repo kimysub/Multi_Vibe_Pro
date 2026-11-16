@@ -17,6 +17,7 @@
 #![allow(dead_code)]
 
 mod commands;
+mod root_location;
 mod state;
 
 mod catalog;
@@ -38,6 +39,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
+            root_location::classify_local_root,
             commands::spawn,
             commands::write,
             commands::resize,

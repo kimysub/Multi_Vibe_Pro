@@ -12,6 +12,8 @@
 // to spawn; only host/port/username/root + the local shell kind persist.
 
 import type { Project } from "../ipc";
+import { classifyLocalRoot } from "../ipc";
+import { resolveRootKind, ROOT_LABELS, type RootKind } from "./projectRootKind.ts";
 import type { LocalSpawnExtras, SshSpawnExtras } from "../ipc";
 import type { SpawnConfig, SshAuth } from "../term/pane";
 import { CompositionGuard } from "../keyboard.ts";
@@ -574,7 +576,23 @@ export class Sidebar {
     // in-app (Tauri webview) drag path regressed — the ToDo→pane drag stopped
     // working — so the ToDo drag stays the ONE drag source in the app and the
     // rows stay inert. Do not re-add `item.draggable` here.
-    const button = el("button", "project-button", project.name);
+    const button = el("button", "project-button");
+    const heading = el("span", "project-heading");
+    const badge = el("span", "project-root-kind", "…");
+    badge.dataset.kind = "unknown";
+    const rootPath = project.root_directory || "(default working directory)";
+    badge.title = `Root location: checking\n${rootPath}`;
+    badge.setAttribute("aria-label", "Root location: checking");
+    heading.append(badge, el("span", "project-name", project.name));
+    button.append(heading);
+    const showKind = (kind: RootKind): void => {
+      badge.textContent = ROOT_LABELS[kind];
+      badge.dataset.kind = kind;
+      badge.title = `Root location: ${ROOT_LABELS[kind]}\n${rootPath}`;
+      badge.setAttribute("aria-label", `Root location: ${ROOT_LABELS[kind]}`);
+    };
+    // Update only this render's element, never a replacement for an edited root.
+    void resolveRootKind(project, classifyLocalRoot).then(showKind);
     const meta =
       project.kind === "local" || !project.host
         ? this.localMeta(project)

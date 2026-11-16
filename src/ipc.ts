@@ -365,3 +365,9 @@ export async function gitPull(target: FileTarget): Promise<string | null> {
   if (!isTauriAvailable()) return null;
   return invoke<string>("vcs_git_pull", { target });
 }
+
+/** Read-only host-side classification; no probing of remote SSH paths. */
+export async function classifyLocalRoot(path: string): Promise<string> {
+  if (!isTauriAvailable()) return "unknown";
+  return invoke<string>("classify_local_root", { path });
+}

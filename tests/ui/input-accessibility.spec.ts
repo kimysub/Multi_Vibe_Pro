@@ -98,7 +98,7 @@ test("instruction-like catalog labels stay inert and preference bounds recover",
       filePanelVisible: true,
     }),
   });
-  await expect(uiApp.page.getByText(label, { exact: true })).toBeVisible();
+  await expect(uiApp.page.locator("#sidebar").getByText(label, { exact: true })).toBeVisible();
   await expect(uiApp.page.locator("#sidebar img")).toHaveCount(0);
   const injected = await uiApp.page.evaluate(() => "__injected" in window);
   expect(injected).toBe(false);
