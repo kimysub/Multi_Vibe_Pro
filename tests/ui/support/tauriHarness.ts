@@ -162,6 +162,14 @@ function installTauriHarness(options: {
       liveBackendIds.delete(id);
       return null;
     }
+    if (command === "classify_local_root") {
+      const path = String(args.path);
+      if (path.startsWith("Z:")) return "network"; // mock mapped-drive API, not path inference
+      if (path.startsWith("C:")) return "windows";
+      if (path.startsWith("\\\\wsl.localhost\\")) return "wsl";
+      if (path.startsWith("\\\\server\\")) return "network";
+      return "unknown";
+    }
     if (command === "fs_list_dir") return [];
     if (command.startsWith("vcs_")) return "";
     return null;

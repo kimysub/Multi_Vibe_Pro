@@ -64,6 +64,17 @@ cargo build --manifest-path src-tauri/Cargo.toml
 
 The browser suite uses an in-memory test catalog and test-owned IPC sessions. It never reads the user catalog. Browser Chromium/WebKit results do not replace native WebView2/WKWebView, PTY, SSH, DPI/Retina, or real IME checks; use the [Windows native checklist](tests/manual/windows-ui-regression/README.md) and [macOS native checklist](tests/manual/macos-ui-regression/README.md).
 
+### Project root labels
+
+Project names retain their names and show a compact root-location badge: Windows,
+WSL, Network, or SSH. Hover over the badge to see the configured root path.
+Windows drive letters are classified by the OS, so mapped network drives show
+Network rather than Windows. WSL UNC paths and WSL-shell Linux roots show WSL;
+SSH projects remain SSH regardless of their remote path syntax. Non-Windows
+absolute local roots show Local. Empty, relative, unavailable, or unsupported
+roots show Unknown rather than guessing. These labels describe location type,
+not whether a folder exists or is reachable, and update after root edits.
+
 ### Panel shortcuts
 
 - Windows: `Ctrl+Alt+B` toggles Sidebar and `Ctrl+Alt+E` toggles Files.

@@ -1883,3 +1883,12 @@ body.divider-dragging-vertical * {
 
 /* Clipboard controls remain available in the compact toolbar. */
 .clipboard-button { min-height: 44px; }
+
+/* Root-location labels do not rely on color alone and never change project names. */
+.project-heading { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.project-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-root-kind { flex: none; font-size: 10px; line-height: 16px; padding: 0 4px; border: 1px solid currentColor; border-radius: 3px; color: #bbc4ce; }
+.project-root-kind[data-kind="windows"] { color: #8fcfff; }
+.project-root-kind[data-kind="wsl"] { color: #f0d28a; }
+.project-root-kind[data-kind="network"] { color: #96dfb2; }
+.project-root-kind[data-kind="ssh"] { color: #d8b5ff; }
