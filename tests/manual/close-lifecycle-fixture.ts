@@ -42,6 +42,7 @@ let persistedLeaves: string[] = [];
 let rendererFaults = 0;
 let closeFailures = 0;
 let reapFailures = 0;
+let reapAlwaysFails = false;
 let cleanupFinished = false;
 let terminalWritesWhileClosing = 0;
 let terminalCallsAfterDisposal = 0;
@@ -108,7 +109,8 @@ const backend: PaneBackend = {
   },
   async reap(params) {
     reapCalls.push(params.tmux_id);
-    if ((scenario === "reap-error" || scenario === "project-delete-reap-error") && reapFailures++ === 0) {
+    if ((scenario === "reap-error" || scenario === "project-delete-reap-error") &&
+        (reapFailures++ === 0 || reapAlwaysFails)) {
       throw new Error("Injected remote reap failure");
     }
     remote.delete(params.tmux_id);
@@ -204,10 +206,10 @@ function startProjectDelete(): void {
   workstation.setWebglEnabled(false);
   workstation.mount(targetProject.id, "target", 13);
   const deleteProject = workstation.deleteProject.bind(workstation);
-  workstation.deleteProject = async (projectId, fallback) => {
+  workstation.deleteProject = async (projectId, fallback, options) => {
     projectDeleteStatus = "pending";
     try {
-      await deleteProject(projectId, fallback);
+      await deleteProject(projectId, fallback, options);
       projectDeleteStatus = "resolved";
     } catch (error: unknown) {
       projectDeleteStatus = "rejected";
@@ -240,10 +242,10 @@ function startFinalProjectDelete(): void {
   workstation.setWebglEnabled(false);
   workstation.mount(fallbackProject.id, "target", 13);
   const deleteProject = workstation.deleteProject.bind(workstation);
-  workstation.deleteProject = async (projectId, fallback) => {
+  workstation.deleteProject = async (projectId, fallback, options) => {
     projectDeleteStatus = "pending";
     try {
-      await deleteProject(projectId, fallback);
+      await deleteProject(projectId, fallback, options);
       projectDeleteStatus = "resolved";
     } catch (error: unknown) {
       projectDeleteStatus = "rejected";
@@ -293,6 +295,7 @@ async function cleanup(): Promise<ReturnType<typeof snapshot>> {
 window.__closeFixture = {
   start, startProjectDelete, startFinalProjectDelete, snapshot, cleanup,
   releaseSpawn: () => spawnGate.release(),
+  failEveryReap: () => { reapAlwaysFails = true; },
   releaseClose: () => closeGate.release(),
   splitDuringProjectDelete: () => workstation?.splitHorizontal(),
   emitLateEvents: () => {
@@ -322,6 +325,7 @@ declare global {
       snapshot(): ReturnType<typeof snapshot>;
       cleanup(): Promise<ReturnType<typeof snapshot>>;
       releaseSpawn(): void;
+      failEveryReap(): void;
       releaseClose(): void;
       splitDuringProjectDelete(): void;
       emitLateEvents(): void;

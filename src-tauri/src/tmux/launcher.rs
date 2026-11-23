@@ -119,14 +119,24 @@ else exec \"${{SHELL:-/bin/sh}}\" -l; fi",
 /// One-shot command that DESTROYS the tmux session named `tmux_id` on the remote
 /// — the explicit-close/delete counterpart to `persistent_command`'s create-or-
 /// attach. Mirrors the same tmux resolution as the launch (system tmux → the
-/// provisioned binary); a missing session is not an error (`2>/dev/null`), so the
-/// call is idempotent.
+/// provisioned binary).
+///
+/// The exit status reports the OUTCOME, not the kill call: it is 0 when the
+/// session no longer exists afterwards (killed now, already gone, or no tmux
+/// server running) and non-zero only when the session survives the kill. The
+/// reaper checks the exit status, so `tmux kill-session`'s own "can't find
+/// session" exit 1 must not leak through — otherwise closing a pane whose shell
+/// already exited (or retrying a reap that already succeeded) fails forever.
+/// A host with no tmux at all has nothing to reap and also exits 0.
 pub fn kill_command(tmux_id: &str) -> String {
     let id = shell_single_quoted(tmux_id);
     let provisioned = PROVISIONED_TMUX;
     format!(
-        "if command -v tmux >/dev/null 2>&1; then tmux kill-session -t {id} 2>/dev/null; \
-elif [ -x \"{provisioned}\" ]; then \"{provisioned}\" kill-session -t {id} 2>/dev/null; fi",
+        "if command -v tmux >/dev/null 2>&1; then T=tmux; \
+elif [ -x \"{provisioned}\" ]; then T=\"{provisioned}\"; \
+else exit 0; fi; \
+\"$T\" kill-session -t {id} 2>/dev/null; \
+! \"$T\" has-session -t {id} 2>/dev/null",
         id = id,
         provisioned = provisioned,
     )
@@ -269,12 +279,80 @@ mod tests {
     fn kill_command_single_quotes_safely() {
         let cmd = kill_command("x'y");
         // The `'` is escaped via the `'\''` POSIX idiom.
-        assert!(cmd.contains("'x'\\''y'"));
+        assert!(cmd.contains("kill-session -t 'x'\\''y' 2>/dev/null; "));
+        assert!(cmd.contains("has-session -t 'x'\\''y' 2>/dev/null"));
         // Both the system and provisioned branches are present.
-        assert!(cmd.contains("if command -v tmux >/dev/null 2>&1; then tmux kill-session -t 'x'\\''y' 2>/dev/null; "));
+        assert!(cmd.contains("if command -v tmux >/dev/null 2>&1; then T=tmux; "));
         assert!(cmd.contains(
-            "elif [ -x \"$HOME/.local/terminalapp/bin/tmux\" ]; then \"$HOME/.local/terminalapp/bin/tmux\" kill-session -t 'x'\\''y' 2>/dev/null; fi"
+            "elif [ -x \"$HOME/.local/terminalapp/bin/tmux\" ]; then T=\"$HOME/.local/terminalapp/bin/tmux\"; "
         ));
+    }
+
+    /// Runs `kill_command` under a real `sh` with a fake `tmux` on PATH whose
+    /// sessions live as files in `dir`. Returns the command's exit code.
+    #[cfg(unix)]
+    fn run_kill_with_fake_tmux(sessions: &[&str], kill_works: bool, target: &str) -> i32 {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fake-tmux-{}", uuid::Uuid::new_v4()));
+        let bin = dir.join("bin");
+        let state = dir.join("sessions");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        for session in sessions {
+            std::fs::write(state.join(session), "").unwrap();
+        }
+        let kill = if kill_works { "rm \"$S/$3\" 2>/dev/null || { echo \"can't find session: $3\" >&2; exit 1; }" } else { "exit 1" };
+        let script = format!(
+            "#!/bin/sh\nS='{}'\ncase \"$1\" in\n kill-session) {kill} ;;\n has-session) [ -e \"$S/$3\" ] || exit 1 ;;\nesac\nexit 0\n",
+            state.display()
+        );
+        let tmux = bin.join("tmux");
+        std::fs::write(&tmux, script).unwrap();
+        std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(kill_command(target))
+            .env("PATH", path)
+            .env("HOME", &dir)
+            .status()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        status.code().unwrap_or(-1)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_command_succeeds_when_it_kills_the_session() {
+        assert_eq!(run_kill_with_fake_tmux(&["pane-1", "other"], true, "pane-1"), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_command_is_idempotent_when_the_session_is_already_gone() {
+        // `tmux kill-session` itself exits 1 here; the reap must still succeed.
+        assert_eq!(run_kill_with_fake_tmux(&["other"], true, "pane-1"), 0);
+        assert_eq!(run_kill_with_fake_tmux(&[], true, "pane-1"), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_command_fails_when_the_session_survives() {
+        assert_ne!(run_kill_with_fake_tmux(&["pane-1"], false, "pane-1"), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_command_succeeds_without_any_tmux() {
+        let dir = std::env::temp_dir().join(format!("no-tmux-{}", uuid::Uuid::new_v4()));
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(kill_command("pane-1"))
+            .env("PATH", "/nonexistent")
+            .env("HOME", &dir)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0));
     }
 
     #[test]

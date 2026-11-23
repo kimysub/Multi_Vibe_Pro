@@ -22,6 +22,12 @@
   - [ ] **New version line** — when cutting `0.2.x`, bump the base version in `tauri.conf.json` +
     `package.json` (the run-number suffix is appended automatically in CI).
 
+## P0 — 2026-11-23 SSH close/delete fix: on-device gate
+
+- [ ] Close an SSH pane after typing `exit` in it, and confirm it closes on the first try (the reap of a missing tmux session now succeeds).
+- [ ] Delete an SSH project with 2+ panes, and confirm it deletes on the first try and `tmux ls` on the host shows no leftover sessions.
+- [ ] Drop the network (Wi-Fi off) and close a pane. Confirm "Close anyway" removes it. Confirm "Delete anyway" removes a project whose host is unreachable.
+
 ## P0 — 2026-08-15 four-bug fixes: Windows on-device gates (Gate 2)
 
 > Gate 1 (unit tests + build, reachable on the macOS dev box) is MET for everything below:

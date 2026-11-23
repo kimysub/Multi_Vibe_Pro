@@ -28,7 +28,9 @@ mod tests {
         assert!(cmd.contains("kill-session -t 'proj-abc123'"));
         // Both the system-tmux and provisioned-binary branches resolve, matching
         // the launch/attach path's tmux resolution.
-        assert!(cmd.contains("if command -v tmux >/dev/null 2>&1; then tmux kill-session"));
+        assert!(cmd.contains("if command -v tmux >/dev/null 2>&1; then T=tmux;"));
+        // Success means "the session is gone", so a missing session is not a failure.
+        assert!(cmd.contains("! \"$T\" has-session -t 'proj-abc123'"));
         assert!(cmd.contains("$HOME/.local/terminalapp/bin/tmux"));
     }
 }
