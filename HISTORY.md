@@ -2,6 +2,55 @@
 
 > Dated changelog, newest first.
 
+## 2026-11-23 — 한글 입력이 어느 순간 씹히는 문제(마지막 글자만 남음) 수정
+
+**What:** 커밋된 IME 음절을 이제 `compositionend.data`에서 동기적으로, 이벤트 순서대로 보냅니다.
+이전에는 xterm 6.0이 타이머 기반 textarea diff로 음절을 다시 계산했습니다. 구현은 `src/term/imeCommit.ts`이고,
+`pane.ts buildTerminal`에서 Terminal을 만들 때마다(재생성 포함) 적용합니다.
+
+**Why (root cause):** xterm `CompositionHelper`는 커밋된 음절을 `setTimeout(0)` 안에서
+`textarea.value` 오프셋으로 추출합니다. 조합 end 오프셋도 별도 타이머로 기록합니다. 입력 이벤트가 타이머보다
+빨리 쌓이면 오프셋이 낡습니다. 빠르게 칠 때나 터미널 출력으로 메인 스레드가 바쁠 때가 그렇습니다(그래서 "어느 순간" 발생).
+결과적으로 음절이 빠지거나 중복되거나 순서가 바뀝니다. 마지막 음절만 Enter keydown의 동기 경로
+(`_finalizeComposition(false)`)로 보내지기 때문에 사용자가 본 "마지막 글자 빼고 다 빠짐"이 됩니다.
+IME가 켜진 상태에서 조합이 아닌 키(keyCode 229: Space, 문장부호)를 치면 xterm은 textarea를 타이머 뒤에
+diff해서 보내는데, 이 diff에 이미 보낸 음절이 섞여 다시 전송됩니다. 이 경로도 `input` 이벤트
+(`insertText`/`deleteContentBackward`, `isComposing=false`) 기반으로 바꿨습니다. 커밋된 음절은
+`insertCompositionText`로 오기 때문에 두 경로는 겹치지 않습니다. xterm private 멤버의 shape이 다르면
+patch를 적용하지 않고 xterm 기본 동작을 유지합니다.
+
+**Evidence:** Chromium(WebView2와 같은 엔진)에서 CDP `Input.imeSetComposition`/`insertText`로 실제 IME 이벤트를
+재현했습니다. 같은 실행에서 `compositionend.data`는 매번 정확했고 textarea 최종 값도 정확했는데, xterm이 보낸
+문자열만 깨졌습니다(간격 0~5ms). `tests/ui/ime-korean.spec.ts`에 시나리오 6개를 넣었습니다. 패치 없이는
+"연속 음절"과 "메인 스레드 바쁨" 2개가 실패하고, 패치 후 6/6 통과합니다. `tests/imeCommit.test.ts` 7개도 통과합니다.
+실제 Windows MS-IME 확인은 TODO의 on-device gate로 남겼습니다.
+
+## 2026-11-23 — SSH 프로젝트 삭제 실패 / SSH pane이 잘 안 닫히는 회귀 수정
+
+**What:** SSH pane close와 프로젝트 delete가 반복해서 실패하던 문제를 고쳤습니다. 원인은 956f96e/1158a7a
+리팩터("report real close outcomes")가 이전의 best-effort reap/close를 *엄격하게 확인되는* 작업으로
+바꾸면서 생긴 두 개의 결함입니다. 해당 커밋은 `cargo test`를 실행하지 않고 반영됐습니다.
+- **(A) reap이 멱등하지 않았음.** `remote::reaper`가 이제 exit 0을 요구하는데(`run_checked`),
+  `launcher::kill_command`는 `tmux kill-session`의 exit status를 그대로 반환했습니다. 세션이 없거나
+  tmux 서버가 없으면 exit 1이 됩니다(셸 `exit`, 원격 재부팅, 이미 성공한 reap의 재시도 등).
+  결과적으로 pane은 계속 close-error 상태로 남았고, 그 pane이 속한 프로젝트는 삭제할 수 없었습니다.
+  doc comment에는 "a missing session is not an error"라고 적혀 있어 실제 동작과 달랐습니다.
+  **Fix:** 이제 명령은 kill 후 `! tmux has-session`의 결과를 반환합니다. 세션이 사라졌으면 0, 남아 있을 때만
+  non-zero입니다.
+- **(B) SSH close가 owner 종료 에러를 다시 보고했음.** owner 태스크가 이미 끝났으면(전송 끊김) 채널은
+  이미 사라진 상태입니다. 그런데 `close_attempt`는 owner의 종료 `Err`를 close 결과로 돌려줬고,
+  `AppState`는 세션을 재시도 가능한 상태로 유지했습니다. 그래서 모든 재시도가 실패했습니다.
+  **Fix:** owner가 어떤 결과로든 확정되면 close는 `Ok`입니다(owner가 결과 없이 사라진 경우는 계속 에러).
+- **(C) 탈출구가 없었음.** 호스트에 도달할 수 없거나 인증이 거부되면 reap이 실패할 수밖에 없는데,
+  pane과 프로젝트를 치울 방법이 없었습니다. **Fix:** close-error 타일에 **Close anyway**를,
+  프로젝트 삭제 실패 알림에 **Delete anyway**를 추가했습니다. 둘 다 reap 없이 best-effort detach만 하고
+  로컬에서 제거합니다. 대응하는 API는 `Workstation.forceClosePane`과 `deleteProject(..., { force })`입니다.
+
+**Evidence:** 실제 tmux(격리된 `-L` 소켓)에서 이전 명령은 세션이 없을 때 exit 1, 새 명령은 exit 0을
+반환했고 다른 세션은 그대로 남았습니다. `launcher.rs`에 가짜 tmux를 쓰는 `sh` 테스트 4개를 추가했습니다.
+SSH close 테스트 3개는 이전 코드에서 FAILED, 새 코드에서 통과합니다. Playwright 테스트 3개
+(Close anyway ×2, Delete anyway)도 추가했습니다. 전체 결과는 TODO.md의 on-device gate에 기록했습니다.
+
 ## 2026-08-15 — Four user-reported bugs: instrumentation-first, with two plan hypotheses challenged
 
 **Scope:** sidebar-collapse blackout (A), right-click paste misfire (B), SSH copy/paste (C),

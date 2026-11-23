@@ -138,3 +138,44 @@ async fn app_state_retry_reaches_a_new_ssh_close_before_persistent_cleanup() {
     drop(commands);
     drop(owner);
 }
+
+#[tokio::test]
+async fn close_succeeds_once_the_owner_ended_with_a_transport_error() {
+    // A dropped transport ends the owner with an error; the channel is gone, so
+    // close (and every retry) must succeed instead of replaying that error.
+    let (session, commands, owner) = fixture();
+    drop(owner.send_replace(Some(Err("ssh transport ended before channel close".into()))));
+    drop(commands);
+    for _ in 0..3 {
+        bounded(session.close()).await.expect("an ended channel is already closed");
+    }
+    drop(owner);
+}
+
+#[tokio::test]
+async fn close_succeeds_when_the_transport_drops_mid_close() {
+    let (session, mut commands, owner) = fixture();
+    let mut close = Box::pin(session.close());
+    assert_pending(close.as_mut()).await;
+    let reply = receive_close(&mut commands).await;
+    // The owner ends without answering this attempt (transport died).
+    drop(reply);
+    drop(owner.send_replace(Some(Err("ssh transport ended before channel close".into()))));
+    bounded(close).await.expect("owner ending settles the close");
+    drop(commands);
+    drop(owner);
+}
+
+#[tokio::test]
+async fn app_state_drops_a_session_whose_owner_already_ended() {
+    let state = crate::state::AppState::with_known_hosts_path(
+        std::env::temp_dir().join(format!("ssh-ended-{}.json", uuid::Uuid::new_v4())),
+    );
+    let (session, commands, owner) = fixture();
+    let id = state.register(Arc::new(session));
+    drop(owner.send_replace(Some(Err("ssh transport ended before channel close".into()))));
+    drop(commands);
+    bounded(state.close(id)).await.expect("close of an ended session succeeds");
+    assert!(state.get(id).is_none(), "an ended session leaves the registry");
+    drop(owner);
+}

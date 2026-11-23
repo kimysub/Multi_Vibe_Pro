@@ -155,3 +155,38 @@ test("disposing during reconnect suppresses late terminal focus and reclaims the
   expect(settled.terminalCallsAfterDisposal).toBe(0);
   expect(settled.reconnectBanners).toBe(0);
 });
+
+for (const scenario of ["close-error", "reap-error"] as const) {
+  test(`close anyway removes a pane whose close keeps failing: ${scenario}`, async ({ page }, info) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.routeWebSocket("**/*", (socket) => socket.close());
+    await page.goto("/tests/manual/close-lifecycle-fixture.html");
+    await page.waitForFunction(() => typeof window.__closeFixture?.start === "function");
+    await page.evaluate((mode) => window.__closeFixture.start(mode), scenario);
+    await page.evaluate(() => window.__closeFixture.failEveryReap());
+    await expect.poll(() => page.evaluate(() => window.__closeFixture.snapshot().activeBackendIds)).toEqual([100, 101]);
+    const target = page.locator('.pane[data-session-id="target"]');
+
+    // Given a confirmed close that failed and left the retry tile.
+    await confirm(page);
+    await expect(target.getByRole("button", { name: "Close anyway" })).toBeVisible();
+
+    // When the user gives up on remote cleanup.
+    await target.getByRole("button", { name: "Close anyway" }).click();
+
+    // Then the pane is gone everywhere, the survivor keeps focus, and no extra reap ran.
+    await expect(target).toHaveCount(0);
+    const closed = await page.evaluate(() => window.__closeFixture.snapshot());
+    expect(closed.domIds).toEqual(["survivor"]);
+    expect(closed.layoutIds).toEqual(["survivor"]);
+    expect(closed.routerIds).toEqual(["survivor"]);
+    expect(closed.persistedLeaves).toEqual(["survivor"]);
+    expect(closed.focusedId).toBe("survivor");
+    expect(closed.reapCalls).toEqual(scenario === "reap-error" ? ["target"] : []);
+    // A backend that failed to close is detached once more, best-effort.
+    await expect.poll(() => page.evaluate(() => window.__closeFixture.snapshot().activeBackendIds)).toEqual([101]);
+    expect(errors).toEqual([]);
+    await capture(page, info, "closed-anyway");
+  });
+}

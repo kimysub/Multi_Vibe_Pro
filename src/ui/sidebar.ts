@@ -51,6 +51,7 @@ export interface SidebarWorkstation {
   deleteProject(
     projectId: string,
     fallback: { project: Project; spawnFor: () => SpawnConfig } | null,
+    options?: { force?: boolean },
   ): Promise<void>;
   /**
    * Remove a ToDo's pinned chip from every pane. Called when a ToDo is marked done
@@ -712,7 +713,14 @@ export class Sidebar {
       retry.type = "button";
       retry.dataset.projectDeleteRetry = project.id;
       retry.addEventListener("click", () => { void this.confirmDelete(project); });
-      failure.append(retry);
+      // Escape hatch when the remote cleanup can never succeed (host gone,
+      // credentials revoked): the user already confirmed this delete once.
+      const force = el("button", "project-menu-item delete", "Delete anyway");
+      force.type = "button";
+      force.title = "Delete without remote cleanup. Persistent tmux sessions may stay on the host.";
+      force.dataset.projectDeleteForce = project.id;
+      force.addEventListener("click", () => { void this.deleteConfirmed(project, true); });
+      failure.append(retry, force);
       item.append(failure);
     }
     return item;
@@ -799,30 +807,41 @@ export class Sidebar {
         this.closeProjectMenu(project.id);
         return;
       }
+    } finally {
+      this.deletingProjectIds.delete(project.id);
+    }
+    await this.deleteConfirmed(project, false);
+  }
 
+  /** Steps 2–6 of a confirmed delete. `force` (the "Delete anyway" escape
+   *  hatch) removes the project even when a pane's close/reap fails. */
+  private async deleteConfirmed(project: Project, force: boolean): Promise<void> {
+    if (this.deletingProjectIds.has(project.id)) return;
+    this.deletingProjectIds.add(project.id);
+    try {
       this.projectDeleteErrors.delete(project.id);
       this.openMenuProjectId = project.id;
       this.render();
 
-    // Fallback is computed from PRE-delete state.
-    const remaining = this.store.projects.filter((p) => p.id !== project.id);
-    const isActiveDeletion = project.id === this.store.selectedProjectId;
-    const fallbackProject = remaining[0] ?? null;
-    const fallback =
-      isActiveDeletion && fallbackProject
-        ? { project: fallbackProject, spawnFor: () => this.spawnFor(fallbackProject) }
-        : null;
+      // Fallback is computed from PRE-delete state.
+      const remaining = this.store.projects.filter((p) => p.id !== project.id);
+      const isActiveDeletion = project.id === this.store.selectedProjectId;
+      const fallbackProject = remaining[0] ?? null;
+      const fallback =
+        isActiveDeletion && fallbackProject
+          ? { project: fallbackProject, spawnFor: () => this.spawnFor(fallbackProject) }
+          : null;
 
-      await this.workstation.deleteProject(project.id, fallback);
+      await this.workstation.deleteProject(project.id, fallback, { force });
       this.authByProject.delete(project.id);
       this.store.deleteProject(project.id);
 
       if (remaining.length === 0) {
-      // Policy B: never leave the workstation projectless — recreate + switch to a
-      // fresh local project (createProject selects + persists it).
-      const fresh = freshLocalProject();
-      this.store.createProject(fresh);
-      this.workstation.switchToProject(fresh, () => this.spawnFor(fresh));
+        // Policy B: never leave the workstation projectless — recreate + switch to a
+        // fresh local project (createProject selects + persists it).
+        const fresh = freshLocalProject();
+        this.store.createProject(fresh);
+        this.workstation.switchToProject(fresh, () => this.spawnFor(fresh));
       } else if (isActiveDeletion && fallbackProject) {
         this.store.select(fallbackProject.id);
       }

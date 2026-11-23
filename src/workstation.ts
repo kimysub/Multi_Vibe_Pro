@@ -230,6 +230,7 @@ export class Workstation {
         isActive: () => this.router.focusedSessionId === sessionId && this.leafEls.get(sessionId)?.style.display !== "none",
         onStateChange: (id, state) => this.updatePaneState(id, state),
         onCloseDelayed: (id) => {
+          if (!this.panes.has(id)) return;
           this.delayedCloseIds.add(id);
           this.renderCloseState(id);
         },
@@ -551,6 +552,22 @@ export class Workstation {
     return tracked;
   }
 
+  /**
+   * Escape hatch for a pane whose observed close FAILED (unreachable host,
+   * rejected auth, a channel that never acknowledges): remove it from the
+   * workstation now and detach its backend best-effort WITHOUT reaping. Without
+   * this, a pane on a dead host could never be closed. Only offered from the
+   * close-error tile, after the user already confirmed the close.
+   */
+  forceClosePane(sessionId: string): void {
+    const pane = this.panes.get(sessionId);
+    if (!pane || this.paneStates.get(sessionId) !== "close-error") return;
+    if (this.closeOperations.has(sessionId)) return;
+    if (removing(this.layout, sessionId) === null) return;
+    this.removeClosedPane(sessionId);
+    void pane.dispose().catch(() => {});
+  }
+
   private removeClosedPane(sessionId: string): void {
     const focusAfterClose =
       leafAfter(this.layout, sessionId) ?? leafBefore(this.layout, sessionId);
@@ -578,6 +595,9 @@ export class Workstation {
   }
 
   private updatePaneState(sessionId: string, state: PaneLifecycleState): void {
+    // A force-removed pane still finishes its best-effort detach in the
+    // background; its late state changes must not resurrect bookkeeping.
+    if (!this.panes.has(sessionId)) return;
     this.paneStates.set(sessionId, state);
     if (state !== "closing") this.delayedCloseIds.delete(sessionId);
     this.renderCloseState(sessionId);
@@ -609,7 +629,13 @@ export class Workstation {
       retry.className = "app-dialog-button";
       retry.textContent = "Retry close";
       retry.addEventListener("click", () => void this.requestClosePane(sessionId).catch(() => {}));
-      status.append(message, retry);
+      const force = document.createElement("button");
+      force.type = "button";
+      force.className = "app-dialog-button";
+      force.textContent = "Close anyway";
+      force.title = "Remove this pane without remote cleanup. A persistent tmux session may stay on the host.";
+      force.addEventListener("click", () => this.forceClosePane(sessionId));
+      status.append(message, retry, force);
     }
     container.appendChild(status);
   }
@@ -940,10 +966,11 @@ export class Workstation {
   deleteProject(
     projectId: string,
     fallback: { project: Project; spawnFor: () => SpawnConfig } | null,
+    options: { force?: boolean } = {},
   ): Promise<void> {
     const existing = this.projectDeleteOperations.get(projectId);
     if (existing) return existing;
-    const operation = this.performProjectDelete(projectId, fallback);
+    const operation = this.performProjectDelete(projectId, fallback, options.force ?? false);
     const tracked = operation.finally(() => {
       if (this.projectDeleteOperations.get(projectId) === tracked) {
         this.projectDeleteOperations.delete(projectId);
@@ -956,6 +983,7 @@ export class Workstation {
   private async performProjectDelete(
     projectId: string,
     fallback: { project: Project; spawnFor: () => SpawnConfig } | null,
+    force: boolean,
   ): Promise<void> {
     const isActive = projectId === this.activeProjectId;
     const arr = this.arrangements.get(projectId);
@@ -973,7 +1001,10 @@ export class Workstation {
     // (B,C) Nuke the deleted project's whole tree directly (NOT via removing()/
     // removePane — we drop every leaf it owns, not collapse a sibling).
     if (arr) {
-      const targets = [...targetIds].map((id) => {
+      // A forced delete ("Delete anyway", offered only after an observed delete
+      // failed) does not wait on remote cleanup again: on an unreachable host each
+      // close + reap would block for its full timeout before anything is removed.
+      const targets = force ? [] : [...targetIds].map((id) => {
         const pane = this.panes.get(id);
         if (!pane) {
           return Promise.reject(new ProjectDeleteStateError(
@@ -984,7 +1015,7 @@ export class Workstation {
       });
       const results = await Promise.allSettled(targets);
       const failed = results.find((result) => result.status === "rejected");
-      if (failed?.status === "rejected") {
+      if (failed?.status === "rejected" && !force) {
         if (failed.reason instanceof Error) throw failed.reason;
         throw new ProjectDeleteStateError(String(failed.reason));
       }
@@ -995,14 +1026,21 @@ export class Workstation {
       );
       const targetSetChanged = current !== arr || currentIds.size !== targetIds.size ||
         [...currentIds].some((id) => !targetIds.has(id));
-      if (targetSetChanged || (this.activeProjectId === projectId && !allowActiveWithoutFallback)) {
+      if (!force &&
+          (targetSetChanged || (this.activeProjectId === projectId && !allowActiveWithoutFallback))) {
         throw new ProjectDeleteStateError(
           "The project changed while deletion was running. It was kept; retry to close the current panes.",
         );
       }
 
-      for (const id of targetIds) {
+      // A forced delete (the user chose "Delete anyway" after a failed reap)
+      // drops every pane the project owns NOW — including ones added in flight —
+      // and detaches any that did not close cleanly, best-effort, without reaping.
+      const removeIds = force ? new Set([...targetIds, ...currentIds]) : targetIds;
+      for (const id of removeIds) {
+        const pane = this.panes.get(id);
         this.panes.delete(id);
+        if (force && pane && pane.state !== "exited") void pane.dispose().catch(() => {});
         this.paneStates.delete(id);
         this.closeErrors.delete(id);
         this.delayedCloseIds.delete(id);

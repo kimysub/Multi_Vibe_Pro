@@ -128,3 +128,69 @@ test("final-project deletion rejects a pane added in flight and retries against 
   expect(complete.activeBackendIds).toEqual([103]);
   await capture(page, info, "final-project-delete-complete");
 });
+
+test("delete anyway removes a project whose remote reap keeps failing", async ({ page }, info) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.routeWebSocket("**/*", (socket) => socket.close());
+  await page.goto("/tests/manual/close-lifecycle-fixture.html");
+  await page.evaluate(() => window.__closeFixture.startProjectDelete());
+  await page.evaluate(() => window.__closeFixture.failEveryReap());
+  await expect.poll(() => page.evaluate(() => window.__closeFixture.snapshot().activeBackendIds)).toEqual([100, 101]);
+
+  // Given a confirmed delete whose reaps fail.
+  await page.getByRole("button", { name: "Project actions for Remote fixture" }).click();
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Delete anyway", exact: true })).toBeVisible();
+  const failed = await page.evaluate(() => window.__closeFixture.snapshot());
+
+  // When the user deletes anyway (no second confirmation).
+  await page.getByRole("button", { name: "Delete anyway", exact: true }).click();
+
+  // Then the project and its panes are gone and the fallback stays live.
+  await expect(page.getByText("Remote fixture", { exact: true })).toHaveCount(0);
+  const done = await page.evaluate(() => window.__closeFixture.snapshot());
+  expect(done.projectIds).toEqual(["local-project"]);
+  expect(done.selectedProjectId).toBe("local-project");
+  expect(done.domIds).toHaveLength(1);
+  expect(done.domIds).not.toEqual(expect.arrayContaining(["target", "target-two"]));
+  expect(done.activeBackendIds).toEqual([102]);
+  expect(done.projectDeleteStatus).toBe("resolved");
+  expect(done.dialogCount).toBe(0);
+  // "Anyway" never waits on remote cleanup again: no further reap is issued.
+  expect(done.reapCalls).toEqual(failed.reapCalls);
+  expect(pageErrors).toEqual([]);
+  await capture(page, info, "deleted-anyway");
+});
+
+test("delete anyway on the final project also drops a pane added in flight", async ({ page }, info) => {
+  await page.routeWebSocket("**/*", (socket) => socket.close());
+  await page.goto("/tests/manual/close-lifecycle-fixture.html");
+  await page.evaluate(() => window.__closeFixture.startFinalProjectDelete());
+  await expect.poll(() => page.evaluate(() => window.__closeFixture.snapshot().activeBackendIds)).toEqual([100, 101]);
+
+  // Given a final-project delete that fails because a pane was added in flight.
+  await page.getByRole("button", { name: "Project actions for Local fixture" }).click();
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__closeFixture.snapshot().closeCalls)).toEqual([100, 101]);
+  await page.evaluate(() => window.__closeFixture.splitDuringProjectDelete());
+  await expect.poll(() => page.evaluate(() => window.__closeFixture.snapshot().activeBackendIds)).toEqual([100, 102]);
+  await page.evaluate(() => window.__closeFixture.releaseClose());
+  await expect(page.getByRole("button", { name: "Delete anyway", exact: true })).toBeVisible();
+
+  // When the user deletes anyway.
+  await page.getByRole("button", { name: "Delete anyway", exact: true }).click();
+
+  // Then every pane of the old project is gone (the in-flight one detached) and a fresh project replaces it.
+  await expect.poll(() => page.evaluate(() => window.__closeFixture.snapshot().projectDeleteStatus)).toBe("resolved");
+  const complete = await page.evaluate(() => window.__closeFixture.snapshot());
+  expect(complete.projectIds).toHaveLength(1);
+  expect(complete.projectIds[0]).not.toBe("local-project");
+  expect(complete.selectedProjectId).toBe(complete.projectIds[0]);
+  expect(complete.domIds).toHaveLength(1);
+  expect(complete.closeCalls).toEqual([100, 101, 102]);
+  expect(complete.activeBackendIds).toEqual([103]);
+  await capture(page, info, "final-project-deleted-anyway");
+});

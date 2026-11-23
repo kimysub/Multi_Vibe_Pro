@@ -22,6 +22,19 @@
   - [ ] **New version line** — when cutting `0.2.x`, bump the base version in `tauri.conf.json` +
     `package.json` (the run-number suffix is appended automatically in CI).
 
+## P0 — 2026-11-23 Korean IME commit fix: Windows on-device gate
+
+- [ ] Type a long Korean sentence quickly on Windows (MS-IME) without Enter, then press Enter. Confirm every syllable reaches the shell in order.
+- [ ] Type Korean while a pane is streaming heavy output (e.g. a CLI agent running). Confirm no syllable drops, duplicates or reorders.
+- [ ] macOS (WKWebView): type Korean, then press Enter while the last syllable is composing. Confirm the syllable and Enter both arrive, once. WebKit may route this Enter through the `insertLineBreak` input path.
+- [ ] Watch the dev console for "IME commit patch unavailable" after any xterm upgrade. The patch depends on xterm 6.0 private `CompositionHelper` members.
+
+## P0 — 2026-11-23 SSH close/delete fix: on-device gate
+
+- [ ] Close an SSH pane after typing `exit` in it, and confirm it closes on the first try (the reap of a missing tmux session now succeeds).
+- [ ] Delete an SSH project with 2+ panes, and confirm it deletes on the first try and `tmux ls` on the host shows no leftover sessions.
+- [ ] Drop the network (Wi-Fi off) and close a pane. Confirm "Close anyway" removes it. Confirm "Delete anyway" removes a project whose host is unreachable.
+
 ## P0 — 2026-08-15 four-bug fixes: Windows on-device gates (Gate 2)
 
 > Gate 1 (unit tests + build, reachable on the macOS dev box) is MET for everything below:
