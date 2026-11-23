@@ -128,6 +128,13 @@ boundary).
   reaping (2026-11-23). Provisioning tmux onto tmux-less remotes at connect is a
   documented P1 follow-up (the launcher already falls back to a plain shell when
   tmux is absent, so persistence is best-effort, never a hard failure).
+- **IME commits bypass xterm's timer-based extraction** (`src/term/imeCommit.ts`,
+  2026-11-23) — installed per Terminal in `Pane.buildTerminal`. A committed syllable is sent
+  synchronously from `compositionend.data`. A key that interrupts a live composition commits the
+  latest preview and suppresses the matching end. Non-composition keyCode-229 input is sent from the
+  `input` event rather than a delayed textarea diff. xterm's preview overlay is kept. The patch
+  shape-checks xterm's private `CompositionHelper` and declines (keeping xterm's default) if the
+  shape changes.
 - **Terminal selection & clipboard is a PuTTY-style model** — left-drag selects
   and copies (copy-on-select, `src/term/selectionCopy.ts` wired on a container
   `mouseup`; the highlight is kept, not cleared), right-click pastes (or copies +

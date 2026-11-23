@@ -2,6 +2,29 @@
 
 > Dated changelog, newest first.
 
+## 2026-11-23 — 한글 입력이 어느 순간 씹히는 문제(마지막 글자만 남음) 수정
+
+**What:** 커밋된 IME 음절을 이제 `compositionend.data`에서 동기적으로, 이벤트 순서대로 보냅니다.
+이전에는 xterm 6.0이 타이머 기반 textarea diff로 음절을 다시 계산했습니다. 구현은 `src/term/imeCommit.ts`이고,
+`pane.ts buildTerminal`에서 Terminal을 만들 때마다(재생성 포함) 적용합니다.
+
+**Why (root cause):** xterm `CompositionHelper`는 커밋된 음절을 `setTimeout(0)` 안에서
+`textarea.value` 오프셋으로 추출합니다. 조합 end 오프셋도 별도 타이머로 기록합니다. 입력 이벤트가 타이머보다
+빨리 쌓이면 오프셋이 낡습니다. 빠르게 칠 때나 터미널 출력으로 메인 스레드가 바쁠 때가 그렇습니다(그래서 "어느 순간" 발생).
+결과적으로 음절이 빠지거나 중복되거나 순서가 바뀝니다. 마지막 음절만 Enter keydown의 동기 경로
+(`_finalizeComposition(false)`)로 보내지기 때문에 사용자가 본 "마지막 글자 빼고 다 빠짐"이 됩니다.
+IME가 켜진 상태에서 조합이 아닌 키(keyCode 229: Space, 문장부호)를 치면 xterm은 textarea를 타이머 뒤에
+diff해서 보내는데, 이 diff에 이미 보낸 음절이 섞여 다시 전송됩니다. 이 경로도 `input` 이벤트
+(`insertText`/`deleteContentBackward`, `isComposing=false`) 기반으로 바꿨습니다. 커밋된 음절은
+`insertCompositionText`로 오기 때문에 두 경로는 겹치지 않습니다. xterm private 멤버의 shape이 다르면
+patch를 적용하지 않고 xterm 기본 동작을 유지합니다.
+
+**Evidence:** Chromium(WebView2와 같은 엔진)에서 CDP `Input.imeSetComposition`/`insertText`로 실제 IME 이벤트를
+재현했습니다. 같은 실행에서 `compositionend.data`는 매번 정확했고 textarea 최종 값도 정확했는데, xterm이 보낸
+문자열만 깨졌습니다(간격 0~5ms). `tests/ui/ime-korean.spec.ts`에 시나리오 6개를 넣었습니다. 패치 없이는
+"연속 음절"과 "메인 스레드 바쁨" 2개가 실패하고, 패치 후 6/6 통과합니다. `tests/imeCommit.test.ts` 7개도 통과합니다.
+실제 Windows MS-IME 확인은 TODO의 on-device gate로 남겼습니다.
+
 ## 2026-11-23 — SSH 프로젝트 삭제 실패 / SSH pane이 잘 안 닫히는 회귀 수정
 
 **What:** SSH pane close와 프로젝트 delete가 반복해서 실패하던 문제를 고쳤습니다. 원인은 956f96e/1158a7a

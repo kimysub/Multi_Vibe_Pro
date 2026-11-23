@@ -30,6 +30,7 @@ import { DECRQM_ANSI, DECRQM_DEC, decrqmMode, decrqmReply } from "./decrqm";
 import { reapParamsFor } from "./persistence";
 import { blocksMobileGesture, MobileKeyState, type MobileModifier, type MobileModifiers } from "./mobileKeys";
 import { PaneLifecycle, type PaneLifecycleState } from "./lifecycle";
+import { installImeCommit } from "./imeCommit";
 
 /** Mirrors the Rust `SessionEvent` (serde tag = "kind", content = "data"). */
 export type SessionEvent =
@@ -410,6 +411,13 @@ export class Pane {
     this.fit = new FitAddon();
     term.loadAddon(this.fit);
     term.open(this.container);
+    // Commit IME syllables from `compositionend.data`, synchronously and in
+    // order, instead of xterm's timer-based textarea diff, which drops Hangul
+    // syllables under fast or busy input (see imeCommit.ts). Re-applied on every
+    // rebuild because each Terminal owns a fresh CompositionHelper.
+    if (!installImeCommit(term, term.textarea)) {
+      console.warn(`[pane ${this.sessionId}] IME commit patch unavailable; using xterm default`);
+    }
 
     // GPU rendering with a graceful DOM fallback (plan W0 AC2). On a GPU-context
     // loss we permanently switch to the DOM renderer (recoverFromWebglLoss).
