@@ -25,6 +25,9 @@ const PASSWORD: &str = "s3cr3t-pass";
 #[path = "close_tests.rs"]
 mod close_tests;
 
+#[path = "../remote/sftp_transfer_tests.rs"]
+mod sftp_transfer_tests;
+
 // --- temp store plumbing (mirrors the hostkey unit tests) ---
 
 fn unique_temp_path() -> std::path::PathBuf {
@@ -61,6 +64,7 @@ fn authorized_for(key: &PrivateKey) -> Authorized {
         password: PASSWORD.to_string(),
         reject_password: false,
         exec_status: Some(0),
+        sftp_root: None,
     }
 }
 

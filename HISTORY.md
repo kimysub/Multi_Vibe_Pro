@@ -2,6 +2,26 @@
 
 > Dated changelog, newest first.
 
+## 2026-11-24 — SSH 파일 복사·붙여넣기 (Transfer 팝업)
+
+**What:** SSH pane이 포커스일 때 툴바 **Transfer**(`Ctrl+Alt+U` / `Cmd+Option+U`)로 2-pane 팝업을 엽니다.
+왼쪽은 로컬, 오른쪽은 그 SSH 호스트입니다. 한쪽에서 선택한 파일·폴더를 반대쪽 폴더로 복사합니다.
+`Ctrl/⌘+C` → 반대쪽에서 `Ctrl/⌘+V`, `Upload →` / `← Download` 버튼, 드래그 앤 드롭 모두 됩니다.
+폴더는 재귀로 복사합니다. 진행률(바이트·파일 수·현재 파일)이 보이고 취소할 수 있습니다.
+같은 이름이 있으면 Overwrite / Skip existing / Cancel을 묻습니다. 새 폴더도 만들 수 있습니다.
+백엔드는 `remote/sftp_transfer.rs`와 `transfer_*` 명령 4개, UI는 `src/transfer/`입니다.
+
+**Why:** 사용자 요청입니다(팝업 또는 오른쪽 사이드바 중 2-pane 팝업을 선택). 기존 Files 패널은 원격 파일을
+읽기만 했고 로컬 ↔ 원격 복사 수단이 없었습니다. 전송은 pane이 쓰는 풀링된 russh 연결 위에 SFTP 채널을 하나 더
+열어서 하므로 다시 로그인하지 않습니다.
+
+**Evidence:** 테스트 SSH 서버에 파일시스템 기반 SFTP 서브시스템(`FsSftp`)을 붙였습니다. 그 위에서 실제 엔진으로
+업로드→다운로드 왕복(중첩 폴더, 한글 이름, 여러 청크 크기 파일), skip/overwrite, 양방향 파일 중간 취소와 부분 파일
+삭제, 경로 탈출 이름(`..\evil`) 차단, 없는 소스 오류를 확인합니다(cargo 11개, IPC 모양 고정 1개 추가).
+단위 테스트 12개(`tests/transferModel.test.ts` 11개 + 단축키 1개), Playwright 14개(`tests/ui/transfer.spec.ts`:
+열기/폴백, 탐색, 선택, 복사-붙여넣기, 버튼, 드래그, 충돌 3가지, 진행·취소, 오류, 전송 중 닫기, 새 폴더)를 추가했습니다.
+실제 서버·대용량·Windows 빌드는 TODO의 on-device gate로 남겼습니다.
+
 ## 2026-11-23 — 한글 입력이 어느 순간 씹히는 문제(마지막 글자만 남음) 수정
 
 **What:** 커밋된 IME 음절을 이제 `compositionend.data`에서 동기적으로, 이벤트 순서대로 보냅니다.

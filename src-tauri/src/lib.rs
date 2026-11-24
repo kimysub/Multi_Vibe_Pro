@@ -38,6 +38,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::new())
+        .manage(remote::sftp_transfer::TransferRegistry::default())
         .invoke_handler(tauri::generate_handler![
             root_location::classify_local_root,
             commands::spawn,
@@ -65,6 +66,10 @@ pub fn run() {
             commands::vcs_git_pull,
             commands::load_catalog,
             commands::save_catalog,
+            commands::transfer_list,
+            commands::transfer_mkdir,
+            commands::transfer_start,
+            commands::transfer_cancel,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -56,7 +56,7 @@ export type ChordAction =
   | "copy-selection"
   | "paste-clipboard";
 
-export type PanelAction = "toggle-sidebar" | "toggle-files";
+export type PanelAction = "toggle-sidebar" | "toggle-files" | "open-transfer";
 
 /**
  * A parsed chord descriptor. `key` is the `KeyboardEvent.key` value (or for
@@ -172,6 +172,7 @@ export function resolvePanelChord(
   const key = event.key.toLowerCase();
   if (key === "b" || event.code === "KeyB") return "toggle-sidebar";
   if (key === "e" || event.code === "KeyE") return "toggle-files";
+  if (key === "u" || event.code === "KeyU") return "open-transfer";
   return null;
 }
 
@@ -179,7 +180,7 @@ export function panelShortcutLabel(
   action: PanelAction,
   platform: ShortcutPlatform = detectShortcutPlatform(),
 ): string | null {
-  const key = action === "toggle-sidebar" ? "B" : "E";
+  const key = action === "toggle-sidebar" ? "B" : action === "toggle-files" ? "E" : "U";
   if (platform === "windows") return `Ctrl+Alt+${key}`;
   if (platform === "macos") return `Cmd+Option+${key}`;
   return null;

@@ -1,0 +1,237 @@
+/* File-transfer popup: two folder panes with the copy buttons between them.
+   Colours follow ui/dialog.css (dark app dialog). */
+
+.app-dialog.transfer-dialog {
+  width: min(980px, calc(100vw - 32px));
+  height: min(640px, calc(100vh - 32px));
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.transfer-dialog:not([open]) {
+  display: none;
+}
+
+.transfer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.transfer-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 10px;
+}
+
+.transfer-pane {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #3f4652;
+  border-radius: 8px;
+  background: #101319;
+}
+
+.transfer-pane.drop-target {
+  border-color: #6ea8fe;
+  box-shadow: inset 0 0 0 1px #6ea8fe;
+}
+
+.transfer-pane-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid #2c323c;
+}
+
+.transfer-pane-label {
+  flex: none;
+  color: #9aa3b2;
+  font: 600 12px/1 system-ui, sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.transfer-path {
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid #4c5360;
+  border-radius: 5px;
+  background: #171a20;
+  color: #f3f4f6;
+  font: 400 12px/1 ui-monospace, "D2Coding", monospace;
+}
+
+.transfer-icon-button {
+  flex: none;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 6px;
+  border: 1px solid #4c5360;
+  border-radius: 5px;
+  background: #252a33;
+  color: inherit;
+  font: 500 13px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.transfer-icon-button:disabled,
+.transfer-actions .app-dialog-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.transfer-list {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 4px 0;
+  overflow: auto;
+  list-style: none;
+  outline: none;
+  font: 400 13px/1.2 system-ui, sans-serif;
+}
+
+.transfer-list:focus-visible {
+  box-shadow: inset 0 0 0 2px #3d6fb6;
+}
+
+.transfer-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 10px;
+  cursor: default;
+  user-select: none;
+}
+
+.transfer-row:hover {
+  background: #1c212a;
+}
+
+.transfer-row[aria-selected="true"] {
+  background: #23406b;
+}
+
+.transfer-list:focus .transfer-row.is-cursor {
+  outline: 1px dotted #6ea8fe;
+  outline-offset: -1px;
+}
+
+.transfer-row.is-dir .transfer-row-name {
+  color: #9cc4ff;
+}
+
+.transfer-row-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transfer-row-size {
+  flex: none;
+  color: #9aa3b2;
+  font-variant-numeric: tabular-nums;
+}
+
+.transfer-empty {
+  padding: 12px 10px;
+  color: #7b8394;
+}
+
+.transfer-pane-status {
+  margin: 0;
+  padding: 6px 10px;
+  border-top: 1px solid #2c323c;
+  color: #9aa3b2;
+  font: 400 12px/1.4 system-ui, sans-serif;
+}
+
+.transfer-pane-status.is-error {
+  color: #ff9b9b;
+}
+
+.transfer-actions {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+}
+
+.transfer-conflict,
+.transfer-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid #3f4652;
+  border-radius: 8px;
+  background: #1c212a;
+}
+
+.transfer-conflict[hidden],
+.transfer-progress[hidden],
+.transfer-progress .app-dialog-button[hidden] {
+  display: none;
+}
+
+.transfer-conflict {
+  border-color: #8a6d2b;
+}
+
+.transfer-conflict-text,
+.transfer-progress-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: #c9ced8;
+  font: 400 13px/1.4 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.transfer-progress-bar {
+  flex: none;
+  width: 180px;
+  height: 8px;
+  accent-color: #6ea8fe;
+}
+
+.transfer-progress[data-state="error"] .transfer-progress-text {
+  color: #ff9b9b;
+}
+
+.transfer-progress[data-state="done"] .transfer-progress-text {
+  color: #9be3b0;
+}
+
+.transfer-notice {
+  margin: 0;
+  color: #9aa3b2;
+  font: 400 12px/1.4 system-ui, sans-serif;
+}
+
+@media (max-width: 640px) {
+  .transfer-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+  }
+
+  .transfer-actions {
+    flex-direction: row;
+    justify-content: center;
+  }
+
+  .transfer-progress {
+    flex-wrap: wrap;
+  }
+}

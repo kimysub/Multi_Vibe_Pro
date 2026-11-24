@@ -22,6 +22,19 @@
   - [ ] **New version line** — when cutting `0.2.x`, bump the base version in `tauri.conf.json` +
     `package.json` (the run-number suffix is appended automatically in CI).
 
+## P0 — 2026-11-24 SSH file transfer popup: on-device gate
+
+- [ ] Windows, real SSH host: upload a folder with nested subfolders and Korean file names, then download it back. Confirm the bytes match (`sha256sum` on the host vs `Get-FileHash` locally).
+- [ ] A large file (1 GB+): progress moves smoothly and Cancel stops it within a second. Confirm the partial file is gone on the destination.
+- [ ] A project whose working dir is `~/something`: the Remote pane opens there. A project with a missing dir: it opens the home dir.
+- [ ] A password-auth project and a key-auth project both list and transfer without asking to log in again.
+- [ ] Drag rows between the panes in the real WebView2 / WKWebView (Tauri `dragDropEnabled` is false, so HTML5 drag should work; confirm).
+- [ ] The Transfer popup's WebKit Playwright run was not executed on the dev box (WebKit browser not installed). Run `npx playwright test --project=webkit tests/ui/transfer.spec.ts` once it is installed.
+- [ ] Follow-ups, not built yet: dropping files from Explorer/Finder into the popup (needs Tauri drag-drop events), keeping file permissions/mtime, and a queue for several transfers at once.
+- [ ] Follow-up (reviewer, non-blocking): every listing opens a fresh SFTP channel (about 4 round trips). It counts against OpenSSH `MaxSessions` (default 10), which is shared with the SSH panes on the pooled connection. With many panes open on one host, a listing can fail. Option: one cached `SftpClient` per popup, closed when the popup closes.
+- [ ] Follow-up (reviewer, non-blocking): Cancel is checked between chunks. A stalled SFTP read waits for russh-sftp's 10 s request timeout before stopping. Option: `tokio::select!` on a `Notify` paired with the flag.
+- [ ] Follow-up: Overwrite + Cancel loses the original destination file (it was truncated). The close dialog says so. Option: write to `.<name>.part` and rename on success; this needs `posix-rename@openssh.com` on the remote.
+
 ## P0 — 2026-11-23 Korean IME commit fix: Windows on-device gate
 
 - [ ] Type a long Korean sentence quickly on Windows (MS-IME) without Enter, then press Enter. Confirm every syllable reaches the shell in order.

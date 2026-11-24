@@ -30,6 +30,10 @@ pub struct Authorized {
     /// over keyboard-interactive). Lets a test exercise the KI rung directly.
     pub reject_password: bool,
     pub exec_status: Option<u32>,
+    /// When set, the server answers the `sftp` subsystem with a real
+    /// filesystem-backed SFTP server rooted at this directory (see
+    /// [`FsSftp`]). The SFTP home is `/home` (= `<root>/home`).
+    pub sftp_root: Option<std::path::PathBuf>,
 }
 
 /// A running test server: its bound port, its host key (so tests can craft a
@@ -139,12 +143,20 @@ impl server::Server for FixtureServer {
         self.connection_count.fetch_add(1, Ordering::SeqCst);
         FixtureHandler {
             authorized: self.authorized.clone(),
+            open_channels: std::collections::HashMap::new(),
+            sftp_channels: std::collections::HashSet::new(),
         }
     }
 }
 
 struct FixtureHandler {
     authorized: Arc<Authorized>,
+    /// Channels kept only in SFTP mode, so `subsystem_request` can take the
+    /// channel's byte stream. Other tests drop them as before.
+    open_channels: std::collections::HashMap<ChannelId, Channel<Msg>>,
+    /// Channels running SFTP: their bytes belong to the SFTP server, so the
+    /// echo in `data` must not answer them.
+    sftp_channels: std::collections::HashSet<ChannelId>,
 }
 
 impl Handler for FixtureHandler {
@@ -203,10 +215,31 @@ impl Handler for FixtureHandler {
 
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         _session: &mut Session,
     ) -> Result<bool, Self::Error> {
+        if self.authorized.sftp_root.is_some() {
+            self.open_channels.insert(channel.id(), channel);
+        }
         Ok(true)
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel_id: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let root = self.authorized.sftp_root.clone();
+        match (name, root, self.open_channels.remove(&channel_id)) {
+            ("sftp", Some(root), Some(channel)) => {
+                self.sftp_channels.insert(channel_id);
+                session.channel_success(channel_id)?;
+                russh_sftp::server::run(channel.into_stream(), FsSftp::new(root)).await;
+            }
+            _ => session.channel_failure(channel_id)?,
+        }
+        Ok(())
     }
 
     async fn pty_request(
@@ -287,6 +320,9 @@ impl Handler for FixtureHandler {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if self.sftp_channels.contains(&channel) {
+            return Ok(());
+        }
         // Echo whatever the client sends straight back (interactive-shell case).
         session.data(channel, bytes::Bytes::copy_from_slice(data))?;
         Ok(())
@@ -304,4 +340,244 @@ pub fn random_ed25519_pem() -> String {
 #[allow(dead_code)]
 pub fn _assert_ssh_key_path() -> ssh_key::Algorithm {
     ssh_key::Algorithm::Ed25519
+}
+
+// ---------------------------------------------------------------------------
+// Filesystem-backed SFTP server (transfer tests)
+// ---------------------------------------------------------------------------
+
+use russh_sftp::protocol::{
+    Attrs, Data, File as SftpFile, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode,
+    Version,
+};
+
+/// The SFTP home directory clients see (`realpath(".")`).
+pub const SFTP_HOME: &str = "/home";
+
+enum OpenHandle {
+    File(std::fs::File),
+    Dir(Option<Vec<SftpFile>>),
+}
+
+/// A minimal real SFTP server: virtual absolute paths map under `root`.
+/// Enough of the protocol for the transfer engine (open/read/write/close,
+/// opendir/readdir, stat/lstat, mkdir, remove, realpath).
+pub struct FsSftp {
+    root: std::path::PathBuf,
+    handles: std::collections::HashMap<String, OpenHandle>,
+    next: u64,
+}
+
+impl FsSftp {
+    pub fn new(root: std::path::PathBuf) -> Self {
+        let _ = std::fs::create_dir_all(root.join(SFTP_HOME.trim_start_matches('/')));
+        Self {
+            root,
+            handles: std::collections::HashMap::new(),
+            next: 0,
+        }
+    }
+
+    /// Normalizes a client path against the home directory (`.`/`..` folded).
+    fn virtual_path(path: &str) -> String {
+        let joined = if path.starts_with('/') {
+            path.to_string()
+        } else {
+            format!("{SFTP_HOME}/{path}")
+        };
+        let mut parts: Vec<&str> = Vec::new();
+        for part in joined.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                p => parts.push(p),
+            }
+        }
+        format!("/{}", parts.join("/"))
+    }
+
+    fn real(&self, path: &str) -> std::path::PathBuf {
+        let v = Self::virtual_path(path);
+        self.root.join(v.trim_start_matches('/'))
+    }
+
+    fn attrs(meta: &std::fs::Metadata) -> FileAttributes {
+        let mut attrs = FileAttributes::default();
+        attrs.size = Some(meta.len());
+        attrs.permissions = Some(if meta.is_dir() { 0o040755 } else { 0o100644 });
+        attrs
+    }
+
+    fn handle(&mut self, h: OpenHandle) -> String {
+        self.next += 1;
+        let id = format!("h{}", self.next);
+        self.handles.insert(id.clone(), h);
+        id
+    }
+
+    fn ok(id: u32) -> Status {
+        Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".into(),
+            language_tag: "en-US".into(),
+        }
+    }
+}
+
+fn io_status(e: std::io::Error) -> StatusCode {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => StatusCode::NoSuchFile,
+        std::io::ErrorKind::PermissionDenied => StatusCode::PermissionDenied,
+        _ => StatusCode::Failure,
+    }
+}
+
+impl russh_sftp::server::Handler for FsSftp {
+    type Error = StatusCode;
+
+    fn unimplemented(&self) -> Self::Error {
+        StatusCode::OpUnsupported
+    }
+
+    async fn init(
+        &mut self,
+        _version: u32,
+        _extensions: std::collections::HashMap<String, String>,
+    ) -> Result<Version, Self::Error> {
+        Ok(Version::new())
+    }
+
+    async fn realpath(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
+        Ok(Name {
+            id,
+            files: vec![SftpFile::dummy(Self::virtual_path(&path))],
+        })
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        filename: String,
+        pflags: OpenFlags,
+        _attrs: FileAttributes,
+    ) -> Result<Handle, Self::Error> {
+        let opts: std::fs::OpenOptions = pflags.into();
+        let file = opts.open(self.real(&filename)).map_err(io_status)?;
+        Ok(Handle {
+            id,
+            handle: self.handle(OpenHandle::File(file)),
+        })
+    }
+
+    async fn read(
+        &mut self,
+        id: u32,
+        handle: String,
+        offset: u64,
+        len: u32,
+    ) -> Result<Data, Self::Error> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Some(OpenHandle::File(file)) = self.handles.get_mut(&handle) else {
+            return Err(StatusCode::Failure);
+        };
+        file.seek(SeekFrom::Start(offset)).map_err(io_status)?;
+        let mut buf = vec![0u8; len as usize];
+        let n = file.read(&mut buf).map_err(io_status)?;
+        if n == 0 {
+            return Err(StatusCode::Eof);
+        }
+        buf.truncate(n);
+        Ok(Data { id, data: buf })
+    }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: String,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, Self::Error> {
+        use std::io::{Seek, SeekFrom, Write};
+        let Some(OpenHandle::File(file)) = self.handles.get_mut(&handle) else {
+            return Err(StatusCode::Failure);
+        };
+        file.seek(SeekFrom::Start(offset)).map_err(io_status)?;
+        file.write_all(&data).map_err(io_status)?;
+        Ok(Self::ok(id))
+    }
+
+    async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
+        self.handles.remove(&handle);
+        Ok(Self::ok(id))
+    }
+
+    async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, Self::Error> {
+        let dir = self.real(&path);
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(&dir).map_err(io_status)? {
+            let entry = entry.map_err(io_status)?;
+            let meta = entry.metadata().map_err(io_status)?;
+            files.push(SftpFile::new(
+                entry.file_name().to_string_lossy().into_owned(),
+                Self::attrs(&meta),
+            ));
+        }
+        // Real servers list `.` and `..` too; the client must drop them.
+        let own = Self::attrs(&std::fs::metadata(&dir).map_err(io_status)?);
+        files.push(SftpFile::new(".", own.clone()));
+        files.push(SftpFile::new("..", own));
+        Ok(Handle {
+            id,
+            handle: self.handle(OpenHandle::Dir(Some(files))),
+        })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, Self::Error> {
+        let Some(OpenHandle::Dir(files)) = self.handles.get_mut(&handle) else {
+            return Err(StatusCode::Failure);
+        };
+        match files.take() {
+            Some(files) => Ok(Name { id, files }),
+            None => Err(StatusCode::Eof),
+        }
+    }
+
+    async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+        let meta = std::fs::metadata(self.real(&path)).map_err(io_status)?;
+        Ok(Attrs {
+            id,
+            attrs: Self::attrs(&meta),
+        })
+    }
+
+    async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+        self.stat(id, path).await
+    }
+
+    async fn setstat(
+        &mut self,
+        id: u32,
+        _path: String,
+        _attrs: FileAttributes,
+    ) -> Result<Status, Self::Error> {
+        Ok(Self::ok(id))
+    }
+
+    async fn mkdir(
+        &mut self,
+        id: u32,
+        path: String,
+        _attrs: FileAttributes,
+    ) -> Result<Status, Self::Error> {
+        std::fs::create_dir(self.real(&path)).map_err(io_status)?;
+        Ok(Self::ok(id))
+    }
+
+    async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
+        std::fs::remove_file(self.real(&filename)).map_err(io_status)?;
+        Ok(Self::ok(id))
+    }
 }
