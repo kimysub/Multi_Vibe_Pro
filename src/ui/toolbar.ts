@@ -15,11 +15,14 @@ interface ToolbarButtonSpec {
 export interface ToolbarOptions {
   onToggleSidebar: () => void;
   onToggleFiles: () => void;
+  /** Shown as a "Transfer" button when given (file copy with the SSH host). */
+  onOpenTransfer?: () => void;
 }
 
 export interface ToolbarControls {
   sidebarToggle: HTMLButtonElement;
   filesToggle: HTMLButtonElement;
+  transferButton: HTMLButtonElement | null;
   closePane: HTMLButtonElement;
   zoom: HTMLButtonElement;
   moreContent: HTMLElement;
@@ -60,6 +63,16 @@ export function mountToolbar(
   filesToggle.setAttribute("aria-controls", "file-panel");
   filesToggle.addEventListener("click", options.onToggleFiles);
   container.append(sidebarToggle, filesToggle);
+  let transferButton: HTMLButtonElement | null = null;
+  if (options.onOpenTransfer) {
+    transferButton = document.createElement("button");
+    transferButton.type = "button";
+    transferButton.className = "toolbar-button toolbar-essential transfer-toggle";
+    transferButton.textContent = "Transfer";
+    transferButton.setAttribute("aria-haspopup", "dialog");
+    transferButton.addEventListener("click", options.onOpenTransfer);
+    container.append(transferButton);
+  }
 
   let closePane: HTMLButtonElement | null = null;
   let zoom: HTMLButtonElement | null = null;
@@ -125,5 +138,5 @@ export function mountToolbar(
     zoom.textContent = state.isZoomed ? "Restore" : "Zoom";
     zoom.title = `${zoom.textContent} (Ctrl+Alt+Z)`;
   };
-  return { sidebarToggle, filesToggle, closePane, zoom, moreContent, updateCommandState };
+  return { sidebarToggle, filesToggle, transferButton, closePane, zoom, moreContent, updateCommandState };
 }

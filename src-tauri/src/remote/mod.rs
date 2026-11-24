@@ -15,3 +15,4 @@ pub mod command_runner;
 pub mod file_transfer;
 pub mod git;
 pub mod reaper;
+pub mod sftp_transfer;

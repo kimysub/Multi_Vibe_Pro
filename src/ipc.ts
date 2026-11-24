@@ -3,13 +3,14 @@
 // time, so this compiles even before the backend `load_catalog`/`save_catalog`
 // commands land; the calls just reject at runtime until they exist.
 
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   writeText as tauriWriteText,
   readText as tauriReadText,
 } from "@tauri-apps/plugin-clipboard-manager";
 import type { PaneLayoutJSON } from "./layout/paneLayout";
 import type { FileTarget } from "./filepanel/target";
+import type { SshSpawnParams } from "./term/pane";
 
 /** One persisted session inside a project (`order` is the visual sort key). */
 export interface SessionRecord {
@@ -370,4 +371,77 @@ export async function gitPull(target: FileTarget): Promise<string | null> {
 export async function classifyLocalRoot(path: string): Promise<string> {
   if (!isTauriAvailable()) return "unknown";
   return invoke<string>("classify_local_root", { path });
+}
+
+// ── File-transfer popup (local ↔ SSH over SFTP) ─────────────────────────────
+// ≙ the Rust `commands::transfer_*` surface and `remote::sftp_transfer` types
+// (shapes pinned by `commands::tests::transfer_ipc_shapes_match_the_frontend`).
+
+/** One side of the popup: the local machine, or the SSH host of the pane. */
+export type TransferSide =
+  | { kind: "local"; path: string }
+  | { kind: "ssh"; ssh: SshSpawnParams; path: string };
+
+export interface TransferListing {
+  /** The folder actually listed (home for an empty path; canonical on SSH). */
+  path: string;
+  entries: DirEntry[];
+}
+
+export type TransferDirection = "upload" | "download";
+export type TransferConflict = "overwrite" | "skip";
+export type TransferStatus = "done" | "cancelled" | "error";
+
+export type TransferEvent =
+  | { kind: "started"; total_bytes: number; total_files: number }
+  | { kind: "progress"; bytes_done: number; files_done: number; current: string }
+  | {
+      kind: "finished";
+      status: TransferStatus;
+      bytes_done: number;
+      files_done: number;
+      skipped: number;
+      error: string | null;
+    };
+
+export interface TransferStartRequest {
+  transferId: string;
+  ssh: SshSpawnParams;
+  direction: TransferDirection;
+  /** Absolute paths on the source side. */
+  sources: string[];
+  /** Destination folder on the other side. */
+  destDir: string;
+  conflict: TransferConflict;
+}
+
+function requireBackend(): void {
+  if (!isTauriAvailable()) throw new Error("File transfer needs the desktop app backend.");
+}
+
+export async function transferList(side: TransferSide): Promise<TransferListing> {
+  requireBackend();
+  return invoke<TransferListing>("transfer_list", { side });
+}
+
+/** Creates `name` inside `side.path`; resolves to the new folder's path. */
+export async function transferMkdir(side: TransferSide, name: string): Promise<string> {
+  requireBackend();
+  return invoke<string>("transfer_mkdir", { side, name });
+}
+
+/** Runs a transfer; `onEvent` gets every event, ending with `finished`. */
+export async function transferStart(
+  request: TransferStartRequest,
+  onEvent: (event: TransferEvent) => void,
+): Promise<TransferStatus> {
+  requireBackend();
+  const channel = new Channel<TransferEvent>();
+  channel.onmessage = onEvent;
+  return invoke<TransferStatus>("transfer_start", { ...request, onEvent: channel });
+}
+
+export async function transferCancel(transferId: string): Promise<void> {
+  if (!isTauriAvailable()) return;
+  await invoke("transfer_cancel", { transferId });
 }

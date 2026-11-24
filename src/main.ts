@@ -13,6 +13,8 @@ import { StatusBar } from "./ui/statusBar";
 import { createRepaintScheduler } from "./ui/repaint";
 import { createShellController, type ShellController } from "./ui/shellController";
 import { installPanelShortcuts, panelShortcutLabel } from "./shortcuts";
+import { openTransferDialog } from "./transfer/transferDialog";
+import { transferButtonState } from "./transfer/transferModel";
 import { mountPersistenceNotice } from "./ui/persistenceNotice";
 import { mountMobileToolbar } from "./ui/mobileToolbar";
 import { installMobileViewport } from "./ui/mobileViewport";
@@ -148,6 +150,7 @@ async function boot(): Promise<void> {
   const toolbar = mountToolbar(toolbarEl, workstation, {
     onToggleSidebar: () => shellController?.toggleSidebar(toolbar.sidebarToggle),
     onToggleFiles: () => shellController?.toggleFiles(toolbar.filesToggle),
+    onOpenTransfer: () => openTransfer(),
   });
   toolbar.updateCommandState(workstation.commandState);
   workstation.subscribeCommandState(toolbar.updateCommandState);
@@ -265,8 +268,29 @@ async function boot(): Promise<void> {
   });
   installPanelShortcuts((action) => {
     if (action === "toggle-sidebar") shellController?.toggleSidebar(toolbar.sidebarToggle);
-    else shellController?.toggleFiles(toolbar.filesToggle);
+    else if (action === "toggle-files") shellController?.toggleFiles(toolbar.filesToggle);
+    else openTransfer();
   });
+
+  // ── File transfer (local ↔ SSH host) ──────────────────────────────────────
+  // The popup copies files between this machine and the host of the FOCUSED
+  // ssh pane, starting in the project's working dir. It is offered only while
+  // an ssh pane has focus; local panes have nothing to transfer to.
+  const transferShortcut = panelShortcutLabel("open-transfer");
+  function openTransfer(): void {
+    const target = resolveContext(router.focusedSessionId)?.target;
+    if (target?.kind !== "ssh") return;
+    openTransferDialog({ ssh: target.ssh, remoteStart: target.cwd });
+  }
+  const syncTransferButton = (): void => {
+    const button = toolbar.transferButton;
+    if (!button) return;
+    const state = transferButtonState(resolveContext(router.focusedSessionId)?.target, transferShortcut);
+    button.disabled = !state.enabled;
+    button.title = state.title;
+  };
+  router.onFocusChange(syncTransferButton);
+  syncTransferButton();
 
   const filePanel = new FilePanel(filePanelEl, {
     router,

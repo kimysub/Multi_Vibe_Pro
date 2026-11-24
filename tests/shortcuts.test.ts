@@ -220,6 +220,22 @@ test("panel chords use exact OS modifiers and code fallback only after they matc
   assert.equal(resolvePanelChord(ev({ key: "b", code: "KeyB", ctrlKey: true, altKey: true }), "other"), null);
 });
 
+test("the transfer popup chord is Ctrl+Alt+U / Cmd+Option+U", () => {
+  assert.equal(
+    resolvePanelChord(ev({ key: "u", code: "KeyU", ctrlKey: true, altKey: true }), "windows"),
+    "open-transfer",
+  );
+  // Option+U is a dead key on macOS, so the key arrives as "¨": the code decides.
+  assert.equal(
+    resolvePanelChord(ev({ key: "¨", code: "KeyU", metaKey: true, altKey: true }), "macos"),
+    "open-transfer",
+  );
+  assert.equal(resolvePanelChord(ev({ key: "u", code: "KeyU", ctrlKey: true }), "windows"), null);
+  assert.equal(panelShortcutLabel("open-transfer", "windows"), "Ctrl+Alt+U");
+  assert.equal(panelShortcutLabel("open-transfer", "macos"), "Cmd+Option+U");
+  assert.equal(panelShortcutLabel("toggle-files", "windows"), "Ctrl+Alt+E");
+});
+
 test("legacy control and clipboard passthrough contracts stay unchanged", () => {
   for (const key of ["b", "g", "[", "]", "\\", "c", "v"]) {
     assert.equal(resolveChord(ev({ key, ctrlKey: true })), null, `Ctrl+${key}`);

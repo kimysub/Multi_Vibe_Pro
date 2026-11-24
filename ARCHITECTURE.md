@@ -64,7 +64,7 @@ boundary).
 | `catalog` | local JSON catalog (replaces SwiftData) | minimal |
 | `model::{project,session_config}` | catalog records | minimal |
 | `ssh` | russh `handler` (TOFU `check_server_key`) + `auth` ladder + `connection` (keepalive); in-process test fixture | **W1 done; pool/signer W3** |
-| `remote` | one-shot exec + SFTP provisioner; SSH arm of the Files & Git panel | works |
+| `remote` | one-shot exec + SFTP provisioner; SSH arm of the Files & Git panel; `sftp_transfer` (local ↔ SSH file copy for the Transfer popup, §8) | works; transfer tested against an in-process SFTP server |
 | `fsops` | cross-platform Files & Git ops: pure argv/`ls -Ap1` parser/entry-sort + `local` (`std::fs`/`Command`) + `wsl` (`wsl.exe --`) runtime adapters | **pure tested; runtime = on-device gate** |
 | `secrets` | `key_store` OpenSSH key import (done); OS credential vault | **key import done; vault stub (W1)** |
 
@@ -222,3 +222,45 @@ terminal. The pure layer (argv builders, the `ls -Ap1` parser, entry ordering, p
 helpers, the branch/log/stash/status parsers) is unit-tested; the live
 `Command`/`wsl.exe`/SSH exec — now including the git WRITE path — is the on-device
 gate (§4.12).
+
+## 8. File transfer popup — local ↔ SSH (`remote::sftp_transfer` + `src/transfer`)
+
+The toolbar **Transfer** button (`Ctrl+Alt+U` / `Cmd+Option+U`) opens a modal
+two-pane popup for the FOCUSED ssh pane: the local machine on the left, that
+pane's host on the right, starting in the local home and the project's working
+dir (falling back to the remote home when that dir does not exist). It is
+disabled for local/WSL panes (`transferButtonState`). Files selected in one pane
+are copied into the folder shown in the OTHER pane — `Ctrl/⌘+C` then `Ctrl/⌘+V`,
+the `Upload →` / `← Download` buttons, or dragging rows across. Copying within
+one machine is deliberately not offered (`pasteDirection` returns null). The copy
+remembers its source folder, so navigating after `Ctrl+C` still pastes the right
+files. A top-level name clash asks **Overwrite / Skip existing / Cancel** inline;
+the choice applies to every file in the transfer.
+
+Backend: four commands (`transfer_list`, `transfer_mkdir`, `transfer_start`,
+`transfer_cancel`) take a `TransferSide` (`local{path}` | `ssh{ssh,path}`). The SSH
+side opens ONE channel on the pooled russh connection (no second login) and runs
+the `sftp` subsystem (`russh-sftp`); the local side is `std::fs`/`tokio::fs`.
+`run_transfer` plans first (walks every source, so the popup shows real totals),
+then streams each file in 256 KiB chunks over pipelined SFTP writes, emitting
+`started` → throttled `progress` (≥100 ms apart) → exactly one `finished` over a
+Tauri `Channel`. Cancel is a per-transfer flag in the managed `TransferRegistry`
+(a cancel that races ahead of registration still wins); the copy checks it at
+every chunk and deletes the partial file. Remote paths resolve `~`/relative
+against `canonicalize(".")`, since SFTP does not expand `~`. Names coming from the
+other side must pass `safe_entry_name` (no `.`/`..`/`/`/`\`/NUL); remote names
+headed for a LOCAL path must also pass `safe_local_name` (no `:` — `C:evil` would
+make `PathBuf::join` replace the destination on Windows, `a:b` is an NTFS stream —
+and, on Windows, no trailing dot/space or reserved device names). A hostile
+remote listing therefore cannot write outside the destination folder. A partial
+file is removed only when this transfer had opened the destination
+(`CopyFailure::dest_touched`). A source that fails to open never deletes an
+existing file. The remote tree walk checks Cancel per entry. A symlinked folder the user picked is followed. Nested directory symlinks are
+skipped (they could loop). File symlinks are followed.
+
+Tests: the engine runs against `ssh::test_fixture`'s filesystem-backed SFTP
+server (`FsSftp`). The tests cover the round trip of nested folders, Korean names,
+multi-chunk files, skip and overwrite, mid-file cancel in both directions,
+hostile names, and a missing source. The popup runs in Playwright against an
+in-memory backend (`tests/manual/transfer-fixture.ts`). Real hosts, large files
+and the Windows build are the on-device gate (TODO).

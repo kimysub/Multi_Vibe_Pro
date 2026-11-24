@@ -17,6 +17,10 @@ use crate::catalog::{Catalog, CatalogLoadResult, CatalogSaveReport};
 use crate::session::local_session::LocalSession;
 use crate::session::ssh_session::{SshConfig, SshSession};
 use crate::session::{Session, SessionEvent};
+use crate::remote::sftp_transfer::{
+    self, ConflictPolicy, Direction, SftpClient, TransferEvent, TransferRegistry, TransferRequest,
+    TransferStatus,
+};
 use crate::ssh::connection::AuthParams;
 use crate::state::AppState;
 
@@ -706,4 +710,169 @@ mod tests {
         assert!(reject_flaglike("feature/x").is_ok());
         assert!(reject_flaglike("release-1.2").is_ok());
     }
+
+    /// Pins the transfer IPC shapes the TS side (`src/ipc.ts`) relies on.
+    #[test]
+    fn transfer_ipc_shapes_match_the_frontend() {
+        let side: TransferSide = serde_json::from_value(serde_json::json!({
+            "kind": "ssh",
+            "path": "~/proj",
+            "ssh": { "host": "h", "username": "u", "auth": { "method": "password", "password": "p" } }
+        }))
+        .unwrap();
+        assert!(matches!(side, TransferSide::Ssh { ref path, ref ssh } if path == "~/proj" && ssh.port == 22));
+        let side: TransferSide =
+            serde_json::from_value(serde_json::json!({ "kind": "local", "path": "" })).unwrap();
+        assert!(matches!(side, TransferSide::Local { ref path } if path.is_empty()));
+
+        let d: Direction = serde_json::from_value(serde_json::json!("download")).unwrap();
+        assert_eq!(d, Direction::Download);
+        let c: ConflictPolicy = serde_json::from_value(serde_json::json!("skip")).unwrap();
+        assert_eq!(c, ConflictPolicy::Skip);
+
+        let started = serde_json::to_value(TransferEvent::Started { total_bytes: 5, total_files: 1 }).unwrap();
+        assert_eq!(started, serde_json::json!({ "kind": "started", "total_bytes": 5, "total_files": 1 }));
+        let finished = serde_json::to_value(TransferEvent::Finished {
+            status: TransferStatus::Cancelled,
+            bytes_done: 1,
+            files_done: 0,
+            skipped: 2,
+            error: None,
+        })
+        .unwrap();
+        assert_eq!(
+            finished,
+            serde_json::json!({
+                "kind": "finished", "status": "cancelled", "bytes_done": 1,
+                "files_done": 0, "skipped": 2, "error": null
+            })
+        );
+        let listing = serde_json::to_value(TransferListing {
+            path: "/h".into(),
+            entries: vec![crate::fsops::DirEntry { name: "a".into(), is_dir: false, size: Some(3) }],
+        })
+        .unwrap();
+        assert_eq!(
+            listing,
+            serde_json::json!({ "path": "/h", "entries": [{ "name": "a", "is_dir": false, "size": 3 }] })
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File-transfer popup (local ↔ SSH over SFTP)
+// ---------------------------------------------------------------------------
+
+/// One side of the transfer popup: the local machine or the SSH host.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum TransferSide {
+    Local { path: String },
+    Ssh { ssh: SshSpawnParams, path: String },
+}
+
+/// A listed folder: the path actually shown (home for an empty path, canonical
+/// on the remote side) and its entries.
+#[derive(serde::Serialize)]
+pub struct TransferListing {
+    pub path: String,
+    pub entries: Vec<crate::fsops::DirEntry>,
+}
+
+async fn open_sftp(state: &AppState, ssh: SshSpawnParams) -> Result<SftpClient, String> {
+    let auth = resolve_auth(ssh.auth)?;
+    SftpClient::open(
+        state.pool(),
+        &ssh.host,
+        ssh.port,
+        &ssh.username,
+        auth,
+        state.known_hosts(),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn transfer_list(
+    state: State<'_, AppState>,
+    side: TransferSide,
+) -> Result<TransferListing, String> {
+    let (path, entries) = match side {
+        TransferSide::Local { path } => run_blocking(move || sftp_transfer::list_local(&path)).await?,
+        TransferSide::Ssh { ssh, path } => {
+            let client = open_sftp(&state, ssh).await?;
+            let listed = client.list(&path).await.map_err(|e| e.to_string());
+            client.close().await;
+            listed?
+        }
+    };
+    Ok(TransferListing { path, entries })
+}
+
+#[tauri::command]
+pub async fn transfer_mkdir(
+    state: State<'_, AppState>,
+    side: TransferSide,
+    name: String,
+) -> Result<String, String> {
+    match side {
+        TransferSide::Local { path } => {
+            run_blocking(move || sftp_transfer::mkdir_local(&path, &name)).await
+        }
+        TransferSide::Ssh { ssh, path } => {
+            let client = open_sftp(&state, ssh).await?;
+            let made = client.mkdir(&path, &name).await.map_err(|e| e.to_string());
+            client.close().await;
+            made
+        }
+    }
+}
+
+/// Runs one transfer; progress streams over `on_event` and the command returns
+/// when it ends. `transfer_id` is chosen by the popup so it can cancel.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn transfer_start(
+    state: State<'_, AppState>,
+    registry: State<'_, TransferRegistry>,
+    transfer_id: String,
+    ssh: SshSpawnParams,
+    direction: Direction,
+    sources: Vec<String>,
+    dest_dir: String,
+    conflict: ConflictPolicy,
+    on_event: Channel<TransferEvent>,
+) -> Result<TransferStatus, String> {
+    let registration = registry.register(&transfer_id);
+    let mut emit = |event: TransferEvent| {
+        let _ = on_event.send(event);
+    };
+    let client = match open_sftp(&state, ssh).await {
+        Ok(client) => client,
+        Err(error) => {
+            emit(TransferEvent::Finished {
+                status: TransferStatus::Error,
+                bytes_done: 0,
+                files_done: 0,
+                skipped: 0,
+                error: Some(error),
+            });
+            return Ok(TransferStatus::Error);
+        }
+    };
+    let request = TransferRequest {
+        direction,
+        sources,
+        dest_dir,
+        conflict,
+    };
+    let status = sftp_transfer::run_transfer(&client, request, &registration.flag, &mut emit).await;
+    client.close().await;
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn transfer_cancel(registry: State<'_, TransferRegistry>, transfer_id: String) {
+    registry.cancel(&transfer_id);
 }
