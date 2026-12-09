@@ -31,6 +31,9 @@ import {
   toggleTodo,
   deleteTodo,
   projectTodos,
+  isArchived,
+  archiveProject,
+  restoreProject,
 } from "./catalogStore";
 
 /** What the sidebar needs from the Workstation to switch projects (F1). */
@@ -111,6 +114,11 @@ export class Sidebar {
   private openMenuProjectId: string | null = null;
   private readonly deletingProjectIds = new Set<string>();
   private readonly projectDeleteErrors = new Map<string, string>();
+  /** Projects whose archive teardown is running, and their last failure. */
+  private readonly archivingProjectIds = new Set<string>();
+  private readonly projectArchiveErrors = new Map<string, string>();
+  /** Whether the "Archived (N)" section is expanded (session-only). */
+  private archivedExpanded = false;
   /** Last "Open in Explorer/VS Code" failure per project (shown inline). */
   private readonly projectOpenErrors = new Map<string, string>();
 
@@ -557,7 +565,7 @@ export class Sidebar {
     const section = el("div", "sidebar-section projects");
     section.append(el("div", "sidebar-section-title", "Projects"));
     const list = el("ul", "project-list");
-    const projects = this.store.projects;
+    const projects = this.store.projects.filter((p) => !isArchived(p));
     if (projects.length === 0) {
       list.append(el("li", "empty-hint", "No connections yet."));
     } else {
@@ -566,7 +574,136 @@ export class Sidebar {
       }
     }
     section.append(list);
+    const archived = this.store.projects.filter(isArchived);
+    if (archived.length > 0) section.append(this.renderArchivedSection(archived));
     return section;
+  }
+
+  /** Collapsible "Archived (N)": settings-only projects with Restore / Delete. */
+  private renderArchivedSection(archived: Project[]): HTMLElement {
+    const block = el("div", "archived-section");
+    const toggle = el(
+      "button",
+      "archived-toggle",
+      `${this.archivedExpanded ? "▾" : "▸"} Archived (${archived.length})`,
+    );
+    toggle.type = "button";
+    toggle.id = "archived-toggle";
+    toggle.setAttribute("aria-expanded", String(this.archivedExpanded));
+    toggle.setAttribute("aria-controls", "archived-list");
+    toggle.addEventListener("click", () => {
+      this.archivedExpanded = !this.archivedExpanded;
+      this.render();
+    });
+    block.append(toggle);
+    if (!this.archivedExpanded) return block;
+    const list = el("ul", "project-list archived-list");
+    list.id = "archived-list";
+    for (const project of archived) {
+      const row = el("li", "project-row archived");
+      row.dataset.archivedProject = project.id;
+      const info = el("div", "archived-info");
+      info.append(el("span", "project-name", project.name));
+      const meta =
+        project.kind === "local" || !project.host
+          ? this.localMeta(project)
+          : `${project.username ? project.username + "@" : ""}${project.host}`;
+      info.append(el("span", "project-meta", meta));
+      info.title = project.root_directory || "(default working directory)";
+      const actions = el("div", "archived-actions");
+      const restore = el("button", "archived-action", "Restore");
+      restore.type = "button";
+      restore.setAttribute("aria-label", `Restore ${project.name}`);
+      restore.addEventListener("click", () => this.restore(project));
+      const remove = el("button", "archived-action delete", "Delete");
+      remove.type = "button";
+      remove.setAttribute("aria-label", `Delete ${project.name}`);
+      remove.addEventListener("click", () => { void this.deleteArchived(project); });
+      actions.append(restore, remove);
+      row.append(info, actions);
+      list.append(row);
+    }
+    block.append(list);
+    return block;
+  }
+
+  /** Restore an archived project to the list and open it (one fresh pane). */
+  private restore(project: Project): void {
+    const restored = this.store.mutateProject(project.id, restoreProject);
+    if (!restored) return;
+    this.store.select(restored.id);
+    this.openProject(restored);
+    this.render();
+  }
+
+  /** Delete an archived project: it owns no panes, so only the catalog entry goes. */
+  private async deleteArchived(project: Project): Promise<void> {
+    const ok = await confirmDialog({
+      title: "Delete archived project",
+      message: `Delete archived project “${project.name}”? Its settings and ToDos are removed. This cannot be undone.`,
+      confirmLabel: "Delete",
+    });
+    if (!ok) return;
+    this.authByProject.delete(project.id);
+    this.store.deleteProject(project.id);
+    this.render();
+  }
+
+  /** Confirm, then archive: close every pane (SSH: delete its tmux session). */
+  private async confirmArchive(project: Project): Promise<void> {
+    if (this.archivingProjectIds.has(project.id)) return;
+    const isLocal = project.kind === "local" || !project.host;
+    const ok = await confirmDialog({
+      title: "Archive project",
+      message: isLocal
+        ? `Archive “${project.name}”? Every terminal in this project closes and its local processes end. Settings and ToDos are kept. Restore it from Archived to use it again.`
+        : `Archive “${project.name}”? Every terminal in this project closes and its tmux sessions on the host are deleted. Settings and ToDos are kept. Restore it from Archived to use it again.`,
+      confirmLabel: "Archive",
+    });
+    if (!ok) {
+      this.closeProjectMenu(project.id);
+      return;
+    }
+    await this.archiveConfirmed(project, false);
+  }
+
+  /** Tear down the project's panes like a delete, then mark it archived.
+   *  `force` ("Archive anyway") skips remote cleanup after a failed attempt. */
+  private async archiveConfirmed(project: Project, force: boolean): Promise<void> {
+    if (this.archivingProjectIds.has(project.id) || this.deletingProjectIds.has(project.id)) return;
+    this.archivingProjectIds.add(project.id);
+    try {
+      this.projectArchiveErrors.delete(project.id);
+      this.openMenuProjectId = null;
+      this.render();
+
+      const remaining = this.store.projects.filter((p) => p.id !== project.id && !isArchived(p));
+      const isActive = project.id === this.store.selectedProjectId;
+      const fallbackProject = remaining[0] ?? null;
+      const fallback =
+        isActive && fallbackProject
+          ? { project: fallbackProject, spawnFor: () => this.spawnFor(fallbackProject) }
+          : null;
+
+      await this.workstation.deleteProject(project.id, fallback, { force });
+      this.store.mutateProject(project.id, archiveProject);
+
+      if (remaining.length === 0) {
+        const fresh = freshLocalProject();
+        this.store.createProject(fresh);
+        this.workstation.switchToProject(fresh, () => this.spawnFor(fresh));
+      } else if (isActive && fallbackProject) {
+        this.store.select(fallbackProject.id);
+      }
+    } catch (error: unknown) {
+      this.projectArchiveErrors.set(
+        project.id,
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      this.archivingProjectIds.delete(project.id);
+      this.render();
+    }
   }
 
   private renderProjectRow(project: Project): HTMLElement {
@@ -678,24 +815,43 @@ export class Sidebar {
       // Reorder: final-resting-index semantics of store.moveProject make the
       // one-step moves index∓1. The menu stays open (openMenuProjectId is
       // untouched) so repeated nudges don't need re-opening it.
-      const index = this.store.projects.findIndex((p) => p.id === project.id);
+      // Archived projects keep their catalog slot (so Restore returns them to
+      // place) but are invisible here, so a move targets the neighbouring
+      // VISIBLE project's catalog index.
+      const all = this.store.projects;
+      const visible = all.filter((p) => !isArchived(p));
+      const vIndex = visible.findIndex((p) => p.id === project.id);
+      const prev = vIndex > 0 ? visible[vIndex - 1] : null;
+      const next = vIndex !== -1 && vIndex < visible.length - 1 ? visible[vIndex + 1] : null;
       const moveUp = el("button", "project-menu-item", "Move up");
       moveUp.type = "button";
       moveUp.setAttribute("role", "menuitem");
-      moveUp.disabled = index <= 0;
+      moveUp.disabled = prev === null;
       moveUp.addEventListener("click", (e) => {
         e.stopPropagation();
-        this.store.moveProject(project.id, index - 1);
+        if (!prev) return;
+        this.store.moveProject(project.id, all.findIndex((p) => p.id === prev.id));
         this.render();
       });
       const moveDown = el("button", "project-menu-item", "Move down");
       moveDown.type = "button";
       moveDown.setAttribute("role", "menuitem");
-      moveDown.disabled = index === -1 || index >= this.store.projects.length - 1;
+      moveDown.disabled = next === null;
       moveDown.addEventListener("click", (e) => {
         e.stopPropagation();
-        this.store.moveProject(project.id, index + 1);
+        if (!next) return;
+        this.store.moveProject(project.id, all.findIndex((p) => p.id === next.id));
         this.render();
+      });
+      const archiving = this.archivingProjectIds.has(project.id);
+      const archive = el("button", "project-menu-item", archiving ? "Archiving…" : "Archive");
+      archive.type = "button";
+      archive.setAttribute("role", "menuitem");
+      archive.disabled = archiving || deleting;
+      archive.title = "Hide this project and close its terminals. Settings are kept.";
+      archive.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void this.confirmArchive(project);
       });
       const openItems: HTMLButtonElement[] = [];
       if (project.kind === "local" || !project.host) {
@@ -725,11 +881,27 @@ export class Sidebar {
           openIn("vscode", "Open in VS Code"),
         );
       }
-      popover.append(...openItems, edit, rename, duplicate, moveUp, moveDown, remove);
+      popover.append(...openItems, edit, rename, duplicate, moveUp, moveDown, archive, remove);
       menu.append(popover);
     }
 
     item.append(button, menu);
+    const archiveError = this.projectArchiveErrors.get(project.id);
+    if (archiveError !== undefined) {
+      const failure = el("div", "form-error", `Archive failed: ${archiveError} The project was kept.`);
+      failure.hidden = false;
+      failure.setAttribute("role", "alert");
+      failure.dataset.projectArchiveError = project.id;
+      const retry = el("button", "project-menu-item", "Retry archive");
+      retry.type = "button";
+      retry.addEventListener("click", () => { void this.archiveConfirmed(project, false); });
+      const force = el("button", "project-menu-item delete", "Archive anyway");
+      force.type = "button";
+      force.title = "Archive without remote cleanup. Persistent tmux sessions may stay on the host.";
+      force.addEventListener("click", () => { void this.archiveConfirmed(project, true); });
+      failure.append(retry, force);
+      item.append(failure);
+    }
     const openError = this.projectOpenErrors.get(project.id);
     if (openError !== undefined) {
       const failure = el("div", "form-error", openError);
@@ -869,7 +1041,7 @@ export class Sidebar {
       this.render();
 
       // Fallback is computed from PRE-delete state.
-      const remaining = this.store.projects.filter((p) => p.id !== project.id);
+      const remaining = this.store.projects.filter((p) => p.id !== project.id && !isArchived(p));
       const isActiveDeletion = project.id === this.store.selectedProjectId;
       const fallbackProject = remaining[0] ?? null;
       const fallback =

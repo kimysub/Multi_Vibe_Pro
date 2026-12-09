@@ -137,6 +137,21 @@ export function moveProject(catalog: Catalog, projectId: string, toIndex: number
 
 /** Set a project's working directory (trimmed). PURE — returns a new project.
  *  An empty/whitespace value clears it (back to the host default). */
+/** Whether a project is archived (settings only; no terminals). */
+export function isArchived(project: Project): boolean {
+  return project.archived === true;
+}
+
+/** Archive: keep settings and ToDos, drop the saved panes so nothing respawns. */
+export function archiveProject(project: Project): Project {
+  return { ...project, archived: true, sessions: [], pane_layout: null, focused_session_id: null };
+}
+
+/** Restore an archived project; it reopens with one fresh pane. */
+export function restoreProject(project: Project): Project {
+  return { ...project, archived: false };
+}
+
 export function setWorkingDir(project: Project, dir: string): Project {
   return { ...project, root_directory: dir.trim() };
 }

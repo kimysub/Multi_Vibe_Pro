@@ -14,6 +14,7 @@
 
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { TerminalSearch } from "./search";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { isTauriAvailable, clipboardWriteText, clipboardReadText } from "../ipc";
@@ -176,6 +177,8 @@ export class Pane {
    *  to recover from a wedged WriteBuffer. */
   private term!: Terminal;
   private fit!: FitAddon;
+  /** Find-in-terminal bar; created on first use. */
+  private search: TerminalSearch | null = null;
   private readonly spawnConfig: SpawnConfig;
   private readonly observer: ResizeObserver;
   private readonly onRequestFocus: (sessionId: string) => void;
@@ -799,6 +802,7 @@ export class Pane {
       this.container.querySelectorAll(".xterm").forEach((n) => n.remove());
 
       this.buildTerminal();
+      this.search?.bind(this.term);
 
       // Reset liveness timers so the fresh terminal isn't immediately re-flagged
       // (lastWriteAt = 0 keeps the RECENT_WRITE gate shut until real output flows).
@@ -1402,6 +1406,16 @@ export class Pane {
     this.term.focus();
   }
 
+  /** Open (or refocus) the find bar for this pane's retained output. */
+  openSearch(): void {
+    if (this.disposed) return;
+    this.search ??= new TerminalSearch(this.container, this.term, () => {
+      this.onRequestFocus(this.sessionId);
+      this.term.focus();
+    });
+    this.search.open();
+  }
+
   /** The spawn config this pane was created with (read-only). Lets the file
    *  panel discover whether the focused pane is an ssh session + its params. */
   get config(): SpawnConfig {
@@ -1472,6 +1486,8 @@ export class Pane {
     if (this.disposed) return;
     this.closed = true;
     this.disposed = true;
+    this.search?.dispose();
+    this.search = null;
     this.observer.disconnect();
     this.disposeDprWatch?.();
     this.disposeDprWatch = null;

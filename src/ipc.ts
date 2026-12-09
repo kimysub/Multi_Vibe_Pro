@@ -54,6 +54,8 @@ export interface Project {
   focused_session_id?: string | null;
   /** Per-project ToDos. May be absent on catalogs written before W9 (default []). */
   todos?: ToDoItem[];
+  /** Archived: settings only, hidden from the main list, no panes. Absent = false. */
+  archived?: boolean;
 }
 
 /**

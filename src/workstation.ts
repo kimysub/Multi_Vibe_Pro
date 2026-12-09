@@ -428,6 +428,9 @@ export class Workstation {
       case "font-reset":
         this.setFont(FONT_DEFAULT);
         break;
+      case "terminal-search":
+        if (focused !== null) this.panes.get(focused)?.openSearch();
+        break;
       case "copy-selection":
         // handleChord is synchronous; fire-and-forget the async delegate the
         // same way pane.ts handles its own clipboard promises.
@@ -1164,7 +1167,11 @@ export async function bootstrapCatalog(): Promise<BootstrapResult> {
     fontSize,
     catalog: {
       ...catalog,
-      projects: catalog.projects.length > 0 ? catalog.projects : [freshProject],
+      // All-archived (or empty) catalogs gain one fresh local project so the
+      // workstation always has a usable terminal.
+      projects: catalog.projects.some((p) => p.archived !== true)
+        ? catalog.projects
+        : [...catalog.projects, freshProject],
     },
     project: freshProject,
   };

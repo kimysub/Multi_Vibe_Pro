@@ -18,6 +18,7 @@
 //   close (confirm)            Ctrl+Alt+W
 //   font increase / decrease   Ctrl+= / Ctrl+-     (clamp 8..28)
 //   font reset                 Ctrl+0
+//   find in terminal            Ctrl+Shift+F
 //   copy selection              Ctrl+Shift+C       (Windows terminal convention;
 //                                                    bare Ctrl+C stays SIGINT)
 //   paste clipboard             Ctrl+Shift+V       (bare Ctrl+V stays 0x16)
@@ -54,7 +55,8 @@ export type ChordAction =
   | "font-decrease"
   | "font-reset"
   | "copy-selection"
-  | "paste-clipboard";
+  | "paste-clipboard"
+  | "terminal-search";
 
 export type PanelAction = "toggle-sidebar" | "toggle-files" | "open-transfer";
 
@@ -107,6 +109,8 @@ export const CHORDS: ReadonlyArray<Chord> = [
   // these two can never accidentally swallow the bare combos.
   { action: "copy-selection", key: "c", ctrl: true, alt: false, shift: true, meta: false },
   { action: "paste-clipboard", key: "v", ctrl: true, alt: false, shift: true, meta: false },
+  // Find in the focused terminal's retained output (Windows Terminal convention).
+  { action: "terminal-search", key: "f", ctrl: true, alt: false, shift: true, meta: false },
 ];
 
 const isLetterOrChar = (k: string): boolean => k.length === 1;

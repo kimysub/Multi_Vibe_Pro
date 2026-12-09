@@ -194,7 +194,7 @@ async function boot(): Promise<void> {
     if (spawn.kind === "ssh" && spawn.ssh) {
       const ssh = spawn.ssh;
       const match = store.projects.find(
-        (p) => p.host === ssh.host && p.username === ssh.username,
+        (p) => p.archived !== true && p.host === ssh.host && p.username === ssh.username,
       );
       const base = match ?? store.selectedProject ?? project;
       const cwd = base.root_directory || spawn.cwd || "";

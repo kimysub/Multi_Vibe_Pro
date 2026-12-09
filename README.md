@@ -84,6 +84,22 @@ both run inside the default WSL distro (`explorer.exe .` / `code .`), so VS Code
 opens through its WSL remote. VS Code is found through `code` on PATH or the
 standard install folders. SSH projects do not show these items yet.
 
+### Archive projects
+
+`⋯` → **Archive** hides a project from the list and keeps only its settings and
+ToDos. Every terminal in it closes first; for SSH projects the persistent tmux
+sessions on the host are deleted, like a delete. Archived projects sit in the
+collapsed **Archived (N)** section at the bottom of the project list, where
+**Restore** brings one back (it reopens with one fresh pane) and **Delete**
+removes it. If the remote cleanup fails, the project stays active and the row
+offers Retry archive or Archive anyway.
+
+### Find in terminal
+
+`Ctrl+Shift+F` opens a find bar on the focused pane. It searches that pane's
+retained scrollback. Enter / Shift+Enter move between matches, `Aa` toggles
+case, and Escape closes it and returns focus to the terminal.
+
 ### Panel shortcuts
 
 - Windows: `Ctrl+Alt+B` toggles Sidebar and `Ctrl+Alt+E` toggles Files.
