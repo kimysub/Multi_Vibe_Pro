@@ -373,6 +373,17 @@ export async function classifyLocalRoot(path: string): Promise<string> {
   return invoke<string>("classify_local_root", { path });
 }
 
+/** Open a LOCAL project's root folder in the OS file manager or VS Code.
+ *  Rejects with a user-facing message (folder missing, VS Code not found…). */
+export async function openProjectRoot(
+  target: "explorer" | "vscode",
+  root: string,
+  shell: string,
+): Promise<void> {
+  if (!isTauriAvailable()) throw new Error("Only available in the desktop app.");
+  await invoke<void>("open_project_root", { target, root, shell });
+}
+
 // ── File-transfer popup (local ↔ SSH over SFTP) ─────────────────────────────
 // ≙ the Rust `commands::transfer_*` surface and `remote::sftp_transfer` types
 // (shapes pinned by `commands::tests::transfer_ipc_shapes_match_the_frontend`).

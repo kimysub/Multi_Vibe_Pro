@@ -17,6 +17,7 @@
 #![allow(dead_code)]
 
 mod commands;
+mod open_root;
 mod root_location;
 mod state;
 
@@ -41,6 +42,7 @@ pub fn run() {
         .manage(remote::sftp_transfer::TransferRegistry::default())
         .invoke_handler(tauri::generate_handler![
             root_location::classify_local_root,
+            open_root::open_project_root,
             commands::spawn,
             commands::write,
             commands::resize,

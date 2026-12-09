@@ -12,7 +12,7 @@
 // to spawn; only host/port/username/root + the local shell kind persist.
 
 import type { Project } from "../ipc";
-import { classifyLocalRoot } from "../ipc";
+import { classifyLocalRoot, openProjectRoot } from "../ipc";
 import { resolveRootKind, ROOT_LABELS, type RootKind } from "./projectRootKind.ts";
 import type { LocalSpawnExtras, SshSpawnExtras } from "../ipc";
 import type { SpawnConfig, SshAuth } from "../term/pane";
@@ -111,6 +111,8 @@ export class Sidebar {
   private openMenuProjectId: string | null = null;
   private readonly deletingProjectIds = new Set<string>();
   private readonly projectDeleteErrors = new Map<string, string>();
+  /** Last "Open in Explorer/VS Code" failure per project (shown inline). */
+  private readonly projectOpenErrors = new Map<string, string>();
 
   constructor(root: HTMLElement, store: CatalogStore, workstation: SidebarWorkstation) {
     this.root = root;
@@ -695,11 +697,54 @@ export class Sidebar {
         this.store.moveProject(project.id, index + 1);
         this.render();
       });
-      popover.append(edit, rename, duplicate, moveUp, moveDown, remove);
+      const openItems: HTMLButtonElement[] = [];
+      if (project.kind === "local" || !project.host) {
+        const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+        const openIn = (target: "explorer" | "vscode", label: string): HTMLButtonElement => {
+          const item = el("button", "project-menu-item", label);
+          item.type = "button";
+          item.setAttribute("role", "menuitem");
+          item.dataset.openRoot = target;
+          item.title = project.root_directory || "(default working directory)";
+          item.addEventListener("click", (e) => {
+            e.stopPropagation();
+            this.projectOpenErrors.delete(project.id);
+            this.openMenuProjectId = null;
+            this.render();
+            openProjectRoot(target, project.root_directory ?? "", project.shell ?? "").catch(
+              (err: unknown) => {
+                this.projectOpenErrors.set(project.id, err instanceof Error ? err.message : String(err));
+                this.render();
+              },
+            );
+          });
+          return item;
+        };
+        openItems.push(
+          openIn("explorer", isMac ? "Open in Finder" : "Open in Explorer"),
+          openIn("vscode", "Open in VS Code"),
+        );
+      }
+      popover.append(...openItems, edit, rename, duplicate, moveUp, moveDown, remove);
       menu.append(popover);
     }
 
     item.append(button, menu);
+    const openError = this.projectOpenErrors.get(project.id);
+    if (openError !== undefined) {
+      const failure = el("div", "form-error", openError);
+      failure.hidden = false;
+      failure.setAttribute("role", "alert");
+      failure.dataset.projectOpenError = project.id;
+      const dismiss = el("button", "project-menu-item", "Dismiss");
+      dismiss.type = "button";
+      dismiss.addEventListener("click", () => {
+        this.projectOpenErrors.delete(project.id);
+        this.render();
+      });
+      failure.append(dismiss);
+      item.append(failure);
+    }
     if (deleteError !== undefined) {
       const failure = el(
         "div",

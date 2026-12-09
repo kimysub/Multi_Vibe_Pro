@@ -75,6 +75,15 @@ absolute local roots show Local. Empty, relative, unavailable, or unsupported
 roots show Unknown rather than guessing. These labels describe location type,
 not whether a folder exists or is reachable, and update after root edits.
 
+### Open the project folder
+
+For local projects, the project's `⋯` menu has **Open in Explorer** (Finder on
+macOS) and **Open in VS Code**. Both open the project root. An empty root opens
+the home folder. For a WSL project with a Linux root such as `/home/me/app`,
+both run inside the default WSL distro (`explorer.exe .` / `code .`), so VS Code
+opens through its WSL remote. VS Code is found through `code` on PATH or the
+standard install folders. SSH projects do not show these items yet.
+
 ### Panel shortcuts
 
 - Windows: `Ctrl+Alt+B` toggles Sidebar and `Ctrl+Alt+E` toggles Files.
