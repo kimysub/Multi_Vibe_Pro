@@ -100,6 +100,17 @@ offers Retry archive or Archive anyway.
 retained scrollback. Enter / Shift+Enter move between matches, `Aa` toggles
 case, and Escape closes it and returns focus to the terminal.
 
+### In-app updates
+
+The desktop app checks for a newer build on the first launch of each day
+(about 5 seconds after start) and from **More → Check for updates**. When the
+CI `latest` release has a newer version, the app downloads it, installs it
+(the Windows installer runs in passive mode) and restarts; progress shows in
+the status bar. Builds are signed with the updater key; CI publishes
+`latest.json` only when the `TAURI_SIGNING_PRIVATE_KEY` repository secret is
+set (`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` may be empty). Local builds compare as
+`0.1.0`, which is newer than any CI build `0.1.0-N`, so they never update.
+
 ### Panel shortcuts
 
 - Windows: `Ctrl+Alt+B` toggles Sidebar and `Ctrl+Alt+E` toggles Files.

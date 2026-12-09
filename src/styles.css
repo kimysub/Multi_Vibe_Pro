@@ -2006,3 +2006,8 @@ body.divider-dragging-vertical * {
 }
 .terminal-search button:hover { background: #3a3a3a; }
 .terminal-search-status { min-width: 48px; color: #bdbdbd; white-space: nowrap; }
+
+/* In-app update progress / result in the status bar. */
+.update-notice { color: #93c5fd; }
+.update-notice.error { color: #f08080; }
+.update-notice[hidden] { display: none; }

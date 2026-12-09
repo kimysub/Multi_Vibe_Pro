@@ -38,5 +38,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIwN0MyNTg2NjA4NEEzRkYKUldUL280UmdoaVY4c0NjcHBUY1dkSXg0VURLYkRPS0YwNGtWbG52Tm1kV3JKVGdhZVA4Z1Q5WFAK",
+      "endpoints": [
+        "https://github.com/kimysub/Multi_Vibe_Pro/releases/download/latest/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

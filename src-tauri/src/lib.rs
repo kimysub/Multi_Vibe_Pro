@@ -38,6 +38,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .setup(|_app| {
+            // In-app update (check / download / install / restart): desktop only.
+            #[cfg(desktop)]
+            {
+                _app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                _app.handle().plugin(tauri_plugin_process::init())?;
+            }
+            Ok(())
+        })
         .manage(AppState::new())
         .manage(remote::sftp_transfer::TransferRegistry::default())
         .invoke_handler(tauri::generate_handler![

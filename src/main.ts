@@ -16,6 +16,7 @@ import { installPanelShortcuts, panelShortcutLabel } from "./shortcuts";
 import { openTransferDialog } from "./transfer/transferDialog";
 import { transferButtonState } from "./transfer/transferModel";
 import { mountPersistenceNotice } from "./ui/persistenceNotice";
+import { UpdateController } from "./ui/updater";
 import { mountMobileToolbar } from "./ui/mobileToolbar";
 import { installMobileViewport } from "./ui/mobileViewport";
 
@@ -346,6 +347,22 @@ async function boot(): Promise<void> {
   });
   syncGpuToggle();
   toolbar.moreContent.append(gpuToggle);
+
+  // ── In-app update: first launch of the day + manual button ───────────────
+  const updateButton = document.createElement("button");
+  updateButton.type = "button";
+  updateButton.className = "toolbar-button update-check";
+  updateButton.textContent = "Check for updates";
+  updateButton.title = "Check for a newer build, then download, install and restart";
+  toolbar.moreContent.append(updateButton);
+  const updateNotice = document.createElement("span");
+  updateNotice.className = "status-segment update-notice";
+  updateNotice.setAttribute("role", "status");
+  updateNotice.hidden = true;
+  statusBarEl.append(updateNotice);
+  const updater = new UpdateController(updateButton, updateNotice);
+  // Let the restored panes connect first; the check itself is a single request.
+  setTimeout(() => { void updater.autoCheck(); }, 5000);
 
   // ── Debug: deterministic blackout repro ───────────────────────────────────
   // The Windows blackout is intermittent, which is why two previous fixes were
