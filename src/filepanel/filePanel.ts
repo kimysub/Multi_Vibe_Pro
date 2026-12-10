@@ -173,6 +173,9 @@ export class FilePanel {
   private mainSeq = 0;
   /** Debounce timer for the live main-view update on selection move. */
   private mainTimer: ReturnType<typeof setTimeout> | null = null;
+  /** True while the main view shows a file opened from a terminal link: data
+   *  reloads must not replace it; the person's next navigation does. */
+  private pinnedMain = false;
   private initialized = false;
 
   constructor(root: HTMLElement, deps: FilePanelDeps) {
@@ -228,7 +231,7 @@ export class FilePanel {
       this.filter = this.filterInput.value;
       this.selection[this.activeSection] = 0;
       this.renderList();
-      this.scheduleMain();
+      this.scheduleMain(true);
     });
     this.filterInput.addEventListener("keydown", (e) => {
       if (this.filterComposition.shouldSuppress(e)) {
@@ -306,6 +309,7 @@ export class FilePanel {
     if (this.initialized && sameContext(this.context, next)) return;
     this.initialized = true;
     this.context = next;
+    this.pinnedMain = false; // a file opened for another pane must not outlive its context
     this.closeOverlay();
     this.closeFilter();
     this.invalidateCaches();
@@ -344,6 +348,7 @@ export class FilePanel {
 
   private selectSection(id: Section): void {
     this.activeSection = id;
+    this.pinnedMain = false;
     this.filter = "";
     this.closeFilter();
     this.setActiveChips();
@@ -636,7 +641,7 @@ export class FilePanel {
       this.root.focus();
       this.selection[this.activeSection] = index;
       this.renderList();
-      this.scheduleMain();
+      this.scheduleMain(true);
     });
     item.addEventListener("dblclick", () => this.primaryAction());
     return item;
@@ -669,7 +674,10 @@ export class FilePanel {
 
   // ── Main view (live preview of the selection) ──────────────────────────────────
 
-  private scheduleMain(): void {
+  /** `user`: the person moved the selection (releases a pinned main view). */
+  private scheduleMain(user = false): void {
+    if (user) this.pinnedMain = false;
+    else if (this.pinnedMain) return;
     if (this.mainTimer !== null) clearTimeout(this.mainTimer);
     this.mainTimer = setTimeout(() => {
       this.mainTimer = null;
@@ -763,12 +771,41 @@ export class FilePanel {
     this.mainEditor = createDiffEditor(editorHost, unified);
   }
 
-  private showMainFile(path: string, content: string): void {
+  private showMainFile(path: string, content: string, line?: number): void {
     this.destroyMainEditor();
-    const host = el("div", "lg-main-label", path);
+    const host = el("div", "lg-main-label", line ? `${path}:${line}` : path);
     const editorHost = el("div", "editor-host");
     this.mainEl.replaceChildren(host, editorHost);
-    this.mainEditor = createReadOnlyEditor(editorHost, content, path);
+    this.mainEditor = createReadOnlyEditor(editorHost, content, path, line);
+  }
+
+  /**
+   * Show `path` (absolute, on the focused pane's target) in the main view,
+   * scrolled to `line`. Used by terminal file links. Returns whether it opened.
+   */
+  async openPath(path: string, line?: number): Promise<boolean> {
+    const ctx = this.context;
+    if (!ctx) return false;
+    this.pinnedMain = true;
+    if (this.mainTimer !== null) {
+      clearTimeout(this.mainTimer);
+      this.mainTimer = null;
+    }
+    const seq = ++this.mainSeq;
+    let content: string | null = null;
+    try {
+      content = await fsReadFile(ctx.target, path);
+    } catch {
+      content = null;
+    }
+    if (seq !== this.mainSeq) return false;
+    if (content === null) {
+      this.pinnedMain = false;
+      this.showMainMessage(`Cannot open ${path}`);
+      return false;
+    }
+    this.showMainFile(path, content, line);
+    return true;
   }
 
   private showBranchCard(b: GitBranch): void {
@@ -913,7 +950,7 @@ export class FilePanel {
     const cur = this.selection[this.activeSection];
     this.selection[this.activeSection] = Math.max(0, Math.min(count - 1, cur + delta));
     this.renderList();
-    this.scheduleMain();
+    this.scheduleMain(true);
   }
 
   private primaryAction(): void {
@@ -955,7 +992,7 @@ export class FilePanel {
     this.renderHeader();
     void this.loadFiles().then(() => {
       this.renderList();
-      this.scheduleMain();
+      this.scheduleMain(true);
     });
   }
 

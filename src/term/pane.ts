@@ -14,7 +14,6 @@
 
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { TerminalSearch } from "./search";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { isTauriAvailable, clipboardWriteText, clipboardReadText } from "../ipc";
@@ -27,6 +26,10 @@ import { ImeTrace } from "./imeTrace";
 import { shouldDetachWebgl } from "./webglPolicy";
 import { shouldDeferRebuild } from "./rebuildDefer";
 import { buildTerminalOptions } from "./terminalOptions";
+import { SearchAddon } from "@xterm/addon-search";
+import { FindBar } from "./findBar";
+import { cellRange, findPathLinks, parseCwdOsc, rowText, type CellInfo, type PathMatch } from "./fileLinks";
+import { Osc99Assembler, parseOsc777, parseOsc9, type AttentionSignal } from "./attention";
 import { DECRQM_ANSI, DECRQM_DEC, decrqmMode, decrqmReply } from "./decrqm";
 import { reapParamsFor } from "./persistence";
 import { blocksMobileGesture, MobileKeyState, type MobileModifier, type MobileModifiers } from "./mobileKeys";
@@ -159,7 +162,16 @@ export interface PaneCallbacks {
   onStateChange?: (sessionId: string, state: PaneLifecycleState) => void;
   onCloseDelayed?: (sessionId: string) => void;
   isActive?: () => boolean;
+  /** A program in this pane asked for the person (OSC 9/777/99 notification or
+   *  BEL). The layout decides whether that marks the pane (see attention.ts). */
+  onAttention?: (sessionId: string, signal: AttentionSignal) => void;
+  /** Ctrl/Cmd+click on a file path printed in this pane (see fileLinks.ts). */
+  onOpenPath?: (sessionId: string, match: PathMatch) => void;
 }
+
+const LINK_HINT = /Mac|iPhone|iPad/.test(navigator.platform)
+  ? "⌘+click to open in Files"
+  : "Ctrl+click to open in Files";
 
 /**
  * A live terminal pane. Created ONCE per frontend session id; the layout moves
@@ -177,11 +189,18 @@ export class Pane {
    *  to recover from a wedged WriteBuffer. */
   private term!: Terminal;
   private fit!: FitAddon;
-  /** Find-in-terminal bar; created on first use. */
-  private search: TerminalSearch | null = null;
   private readonly spawnConfig: SpawnConfig;
   private readonly observer: ResizeObserver;
   private readonly onRequestFocus: (sessionId: string) => void;
+  private readonly onAttention: ((sessionId: string, signal: AttentionSignal) => void) | undefined;
+  /** Joins chunked kitty notifications; lives on the pane so a rebuild keeps it. */
+  private readonly osc99 = new Osc99Assembler();
+  private readonly onOpenPath: ((sessionId: string, match: PathMatch) => void) | undefined;
+  /** The working folder the shell last reported (OSC 7 / OSC 9;9), if any. */
+  private reportedCwd: string | null = null;
+  /** Rebuilt with the terminal (buildTerminal); the bar is created on first use. */
+  private search!: SearchAddon;
+  private findBar: FindBar | null = null;
   private readonly backend: PaneBackend;
   private readonly hasInjectedBackend: boolean;
   private readonly isActive: () => boolean;
@@ -298,6 +317,8 @@ export class Pane {
     this.container = container;
     this.spawnConfig = spawn;
     this.onRequestFocus = callbacks.onRequestFocus;
+    this.onAttention = callbacks.onAttention;
+    this.onOpenPath = callbacks.onOpenPath;
     this.hasInjectedBackend = opts.backend !== undefined;
     this.backend = opts.backend ?? {
       spawn: async (config, onEvent) => {
@@ -413,6 +434,11 @@ export class Pane {
 
     this.fit = new FitAddon();
     term.loadAddon(this.fit);
+    this.search = new SearchAddon();
+    term.loadAddon(this.search);
+    this.search.onDidChangeResults(({ resultIndex, resultCount }) =>
+      this.findBar?.showResults(resultIndex, resultCount),
+    );
     term.open(this.container);
     // Commit IME syllables from `compositionend.data`, synchronously and in
     // order, instead of xterm's timer-based textarea diff, which drops Hangul
@@ -446,6 +472,32 @@ export class Pane {
     };
     term.parser.registerCsiHandler(DECRQM_ANSI, (p) => replyDecrqm(p, true));
     term.parser.registerCsiHandler(DECRQM_DEC, (p) => replyDecrqm(p, false));
+
+    // Agent attention: terminal notifications and BEL. xterm has no handler of
+    // its own for OSC 9/777/99, so consuming them changes nothing on screen.
+    // Re-registered per buildTerminal (fresh parser).
+    const raise = (signal: AttentionSignal | null): boolean => {
+      if (signal) this.onAttention?.(this.sessionId, signal);
+      return true;
+    };
+    term.parser.registerOscHandler(9, (data) => {
+      const cwd = parseCwdOsc(9, data); // OSC 9;9 — Windows Terminal cwd
+      if (cwd !== null) {
+        this.reportedCwd = cwd;
+        return true;
+      }
+      return raise(parseOsc9(data));
+    });
+    term.parser.registerOscHandler(7, (data) => {
+      const cwd = parseCwdOsc(7, data);
+      if (cwd !== null) this.reportedCwd = cwd;
+      return true;
+    });
+    term.parser.registerOscHandler(777, (data) => raise(parseOsc777(data)));
+    term.parser.registerOscHandler(99, (data) => raise(this.osc99.feed(data)));
+    term.onBell(() => raise({ source: "bell", message: "" }));
+    this.findBar?.refresh(); // a rebuild dropped the old highlights
+    this.registerFileLinks(term);
 
     // Input: UTF-8 keystrokes. Traced so the dump shows what actually reached
     // the PTY next to the composition events that produced it — the only way to
@@ -802,7 +854,6 @@ export class Pane {
       this.container.querySelectorAll(".xterm").forEach((n) => n.remove());
 
       this.buildTerminal();
-      this.search?.bind(this.term);
 
       // Reset liveness timers so the fresh terminal isn't immediately re-flagged
       // (lastWriteAt = 0 keeps the RECENT_WRITE gate shut until real output flows).
@@ -1406,14 +1457,70 @@ export class Pane {
     this.term.focus();
   }
 
-  /** Open (or refocus) the find bar for this pane's retained output. */
-  openSearch(): void {
-    if (this.disposed) return;
-    this.search ??= new TerminalSearch(this.container, this.term, () => {
-      this.onRequestFocus(this.sessionId);
-      this.term.focus();
+  /** The shell's last reported working folder (OSC 7 / 9;9), or null. */
+  get cwd(): string | null {
+    return this.reportedCwd;
+  }
+
+  /** Underline file paths on hover; Ctrl/Cmd+click asks the host to open one.
+   *  Columns come from the cells, so wide (CJK) glyphs before a path do not
+   *  shift its range. One row at a time: a path that wraps is not joined. */
+  private registerFileLinks(term: Terminal): void {
+    term.registerLinkProvider({
+      provideLinks: (y, callback) => {
+        const row = term.buffer.active.getLine(y - 1);
+        if (!row || !this.onOpenPath) {
+          callback(undefined);
+          return;
+        }
+        const cells: CellInfo[] = [];
+        let cell = row.getCell(0);
+        for (let x = 0; x < row.length; x++) {
+          cell = row.getCell(x, cell);
+          cells.push(cell ? { chars: cell.getChars(), width: cell.getWidth() } : { chars: " ", width: 1 });
+        }
+        const { text, colOf, widthOf } = rowText(cells);
+        const links = findPathLinks(text).map((match) => {
+          const { startX, endX } = cellRange(match, colOf, widthOf);
+          return {
+            range: { start: { x: startX, y }, end: { x: endX, y } },
+            text: text.slice(match.start, match.end),
+            decorations: { underline: true, pointerCursor: true },
+            activate: (event: MouseEvent) => {
+              if (!(event.ctrlKey || event.metaKey)) return;
+              this.onOpenPath?.(this.sessionId, match);
+            },
+            hover: () => {
+              this.container.title = LINK_HINT;
+            },
+            leave: () => {
+              this.container.removeAttribute("title");
+            },
+          };
+        });
+        callback(links.length > 0 ? links : undefined);
+      },
     });
-    this.search.open();
+  }
+
+  /** Open (or re-focus) the find bar, seeded with a one-line selection. */
+  openFind(): void {
+    if (this.disposed) return;
+    const decorations = {
+      matchBackground: "#5a4a1a",
+      matchOverviewRuler: "#d29922",
+      activeMatchBackground: "#b07d1a",
+      activeMatchColorOverviewRuler: "#e3b341",
+    };
+    this.findBar ??= new FindBar(this.container, {
+      findNext: (query, opts) => this.search.findNext(query, { ...opts, decorations }),
+      findPrevious: (query, opts) => this.search.findPrevious(query, { ...opts, decorations }),
+      clear: () => this.search.clearDecorations(),
+      focusTerminal: () => {
+        if (!this.disposed && this.isActive()) this.term.focus();
+      },
+    });
+    this.findBar.open(this.term.getSelection());
   }
 
   /** The spawn config this pane was created with (read-only). Lets the file
@@ -1486,14 +1593,14 @@ export class Pane {
     if (this.disposed) return;
     this.closed = true;
     this.disposed = true;
-    this.search?.dispose();
-    this.search = null;
     this.observer.disconnect();
     this.disposeDprWatch?.();
     this.disposeDprWatch = null;
     this.disposeGestureWatch?.();
     this.disposeGestureWatch = null;
     this.closeCopyDialog?.();
+    this.findBar?.dispose();
+    this.findBar = null;
     this.clipboardStatus?.remove();
     if (this.clipboardStatusTimer !== null) window.clearTimeout(this.clipboardStatusTimer);
     if (this.watchdog !== null) {

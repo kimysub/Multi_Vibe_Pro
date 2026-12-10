@@ -47,6 +47,8 @@ import { freshLocalProject } from "./ui/projectMutations";
 import { startupProject, startupFontSize } from "./ui/catalogPreferences";
 import { confirmDialog } from "./ui/dialog";
 import type { PaneLifecycleState } from "./term/lifecycle";
+import { AttentionTracker, type AttentionEntry } from "./term/attention";
+import type { PathMatch } from "./term/fileLinks";
 
 /** Gap (points) between tiled panes; also the divider hit/visual band width. */
 const SPACING = 6;
@@ -80,6 +82,14 @@ export interface WorkstationDeps {
    */
   onActiveProjectChange?: (project: Project) => void;
   paneBackend?: PaneBackend;
+  /** Make the project with this id the visible one (the sidebar owns the
+   *  Project records and spawn configs). Used to jump to a pane that needs
+   *  the person in a background project. */
+  onRequestProject?: (projectId: string) => void;
+  /** A pane became newly marked as needing the person (see attention.ts). */
+  onAttentionRaised?: (entry: AttentionEntry, projectId: string | null) => void;
+  /** Ctrl/Cmd+click on a file path printed in a pane. */
+  onOpenPath?: (sessionId: string, match: PathMatch) => void;
 }
 
 /**
@@ -130,6 +140,11 @@ export class Workstation {
   private readonly persist: WorkstationDeps["persist"];
   private readonly onActiveProjectChange: WorkstationDeps["onActiveProjectChange"];
   private readonly paneBackend: PaneBackend | undefined;
+  private readonly onRequestProject: WorkstationDeps["onRequestProject"];
+  private readonly onAttentionRaised: WorkstationDeps["onAttentionRaised"];
+  private readonly onOpenPath: WorkstationDeps["onOpenPath"];
+  /** Which panes are asking for the person (agent finished / waiting). */
+  readonly attention = new AttentionTracker();
 
   private layout: PaneLayout;
   private readonly panes = new Map<string, Pane>();
@@ -169,17 +184,34 @@ export class Workstation {
     this.persist = deps.persist;
     this.onActiveProjectChange = deps.onActiveProjectChange;
     this.paneBackend = deps.paneBackend;
+    this.onRequestProject = deps.onRequestProject;
+    this.onAttentionRaised = deps.onAttentionRaised;
+    this.onOpenPath = deps.onOpenPath;
     this.layout = initialLayout;
     this.root.classList.add("workstation");
 
     this.router.onFocusChange((id) => {
       for (const pane of this.panes.values()) pane.cancelPendingPaste();
       this.applyFocusStyles(id);
+      // Looking at a pane answers its mark — but only if it is really in view:
+      // `router.unregister` hands focus to the last-registered pane ANYWHERE
+      // (possibly a hidden project's) on its way to the real target.
+      if (id !== null && this.isViewing(id)) this.attention.clear(id);
       this.persistNow();
       this.emitCommandState();
     });
 
     this.disposeShortcuts = installShortcuts((action) => this.handleChord(action));
+
+    // Coming back to the window (or un-minimizing it) counts as looking at the
+    // focused pane.
+    const clearViewed = (): void => {
+      const id = this.router.focusedSessionId;
+      if (id !== null && this.isViewing(id)) this.attention.clear(id);
+    };
+    window.addEventListener("focus", clearViewed);
+    document.addEventListener("visibilitychange", clearViewed);
+    this.attention.subscribe(() => this.applyAttentionStyles());
 
     window.addEventListener("resize", () => this.relayout());
 
@@ -209,6 +241,13 @@ export class Workstation {
     el.dataset.sessionId = sessionId;
     this.root.appendChild(el);
     this.leafEls.set(sessionId, el);
+    // Clicking or typing in an already-focused pane does not change focus, so
+    // answer its mark here too (e.g. it was raised while the window was away).
+    const answerMark = (): void => {
+      if (this.attention.has(sessionId) && this.isViewing(sessionId)) this.attention.clear(sessionId);
+    };
+    el.addEventListener("mousedown", answerMark, true);
+    el.addEventListener("keydown", answerMark, true);
     this.paneStates.set(sessionId, "connecting");
 
     // Activate transparent tmux persistence for SSH panes at the single spawn
@@ -229,6 +268,12 @@ export class Workstation {
         onRequestFocus: (id) => this.router.focus(id),
         isActive: () => this.router.focusedSessionId === sessionId && this.leafEls.get(sessionId)?.style.display !== "none",
         onStateChange: (id, state) => this.updatePaneState(id, state),
+        onAttention: (id, signal) => {
+          if (!this.attention.signal(id, signal, this.isViewing(id))) return;
+          const entry = this.attention.get(id);
+          if (entry) this.onAttentionRaised?.(entry, this.projectOf(id));
+        },
+        onOpenPath: (id, match) => this.onOpenPath?.(id, match),
         onCloseDelayed: (id) => {
           if (!this.panes.has(id)) return;
           this.delayedCloseIds.add(id);
@@ -378,6 +423,76 @@ export class Workstation {
     el.addEventListener("pointerdown", onPointerDown);
   }
 
+  /** True when the person can see `sessionId` right now: the window has focus,
+   *  the pane is the focused one, and it is not hidden (background project or
+   *  a zoomed sibling). Signals from a viewed pane raise no mark. */
+  private isViewing(sessionId: string): boolean {
+    return (
+      document.hasFocus() &&
+      document.visibilityState === "visible" &&
+      this.router.focusedSessionId === sessionId &&
+      this.leafEls.get(sessionId)?.style.display !== "none"
+    );
+  }
+
+  /** The project whose arrangement owns `sessionId`, or null if none does. */
+  projectOf(sessionId: string): string | null {
+    if (this.activeProjectId !== null && contains(this.layout, sessionId)) return this.activeProjectId;
+    for (const [projectId, arr] of this.arrangements) {
+      if (projectId !== this.activeProjectId && arr.leafIds.has(sessionId)) return projectId;
+    }
+    return null;
+  }
+
+  subscribeAttention(listener: () => void): () => void {
+    return this.attention.subscribe(() => listener());
+  }
+
+  /** Marked panes per project id (for sidebar badges). */
+  attentionByProject(): Map<string, number> {
+    return this.attention.countBy((id) => this.projectOf(id));
+  }
+
+  /**
+   * Focus the oldest pane that needs the person, switching project if it lives
+   * in a background one. Returns false when nothing waits.
+   */
+  focusNextAttention(): boolean {
+    const focused = this.router.focusedSessionId;
+    const target = this.attention.next(focused);
+    if (target === null) {
+      // Only the focused pane is marked: if it is in view, the person is looking.
+      if (focused !== null && this.isViewing(focused)) this.attention.clear(focused);
+      return false;
+    }
+    if (contains(this.layout, target)) {
+      if (this.zoomedId !== null && this.zoomedId !== target) {
+        this.zoomedId = null;
+        this.relayout();
+      }
+      this.router.focus(target);
+      this.panes.get(target)?.focus();
+      this.emitCommandState();
+      return true;
+    }
+    const projectId = this.projectOf(target);
+    const arr = projectId === null ? undefined : this.arrangements.get(projectId);
+    if (projectId === null || !arr || !this.onRequestProject) return false;
+    arr.focusedId = target;
+    arr.zoomedId = null;
+    this.onRequestProject(projectId);
+    return true;
+  }
+
+  private applyAttentionStyles(): void {
+    for (const [id, el] of this.leafEls) {
+      const entry = this.attention.get(id);
+      el.classList.toggle("needs-attention", entry !== undefined);
+      if (entry) el.dataset.attention = entry.message || "Needs attention";
+      else delete el.dataset.attention;
+    }
+  }
+
   private applyFocusStyles(focusedId: string | null): void {
     for (const [id, el] of this.leafEls) {
       el.classList.toggle("focused", id === focusedId);
@@ -428,9 +543,6 @@ export class Workstation {
       case "font-reset":
         this.setFont(FONT_DEFAULT);
         break;
-      case "terminal-search":
-        if (focused !== null) this.panes.get(focused)?.openSearch();
-        break;
       case "copy-selection":
         // handleChord is synchronous; fire-and-forget the async delegate the
         // same way pane.ts handles its own clipboard promises.
@@ -438,6 +550,12 @@ export class Workstation {
         break;
       case "paste-clipboard":
         void this.pasteIntoFocused().catch(() => {});
+        break;
+      case "next-attention":
+        this.focusNextAttention();
+        break;
+      case "find":
+        this.paneFor(focused)?.openFind();
         break;
     }
   }
@@ -578,6 +696,7 @@ export class Workstation {
     if (next === null) return; // refuse to empty the tree
     this.layout = next;
     this.panes.delete(sessionId);
+    this.attention.clear(sessionId);
     this.paneStates.delete(sessionId);
     this.closeErrors.delete(sessionId);
     this.delayedCloseIds.delete(sessionId);
@@ -1043,6 +1162,7 @@ export class Workstation {
       for (const id of removeIds) {
         const pane = this.panes.get(id);
         this.panes.delete(id);
+        this.attention.clear(id);
         if (force && pane && pane.state !== "exited") void pane.dispose().catch(() => {});
         this.paneStates.delete(id);
         this.closeErrors.delete(id);

@@ -94,12 +94,6 @@ collapsed **Archived (N)** section at the bottom of the project list, where
 removes it. If the remote cleanup fails, the project stays active and the row
 offers Retry archive or Archive anyway.
 
-### Find in terminal
-
-`Ctrl+Shift+F` opens a find bar on the focused pane. It searches that pane's
-retained scrollback. Enter / Shift+Enter move between matches, `Aa` toggles
-case, and Escape closes it and returns focus to the terminal.
-
 ### In-app updates
 
 The desktop app checks for a newer build on the first launch of each day
@@ -117,6 +111,25 @@ set (`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` may be empty). Local builds compare as
 - macOS: `Cmd+Option+B` toggles Sidebar and `Cmd+Option+E` toggles Files.
 
 These combinations are reserved by Multi Vibe Pro and operate the local app UI, so they are not sent to a local shell or remote session. Bare terminal control keys such as `Ctrl+B`, `Ctrl+G`, `Ctrl+[`, and `Ctrl+\\` remain terminal input, and bare macOS Option input remains available for terminal characters.
+
+### Agents that need you, and find
+
+When a program in a pane you are not looking at sends a terminal notification
+(OSC 9, OSC 777 `notify`, kitty OSC 99) or a bell, the pane gets an amber ring,
+its project row a count, and the status bar "● N waiting". `Ctrl+Alt+J` (or a
+click on that segment) jumps to the oldest one. While the app window is in the
+background you also get a desktop notification ("Notify" in the toolbar's more
+menu turns it off). For Claude Code, `claude config set --global
+preferredNotifChannel iterm2` makes it send OSC 9.
+
+Paths printed in a terminal (`src/a.ts:12`, `C:\work\x.py(12,5)`) are links:
+`Ctrl+click` (`Cmd+click` on macOS) opens the file in the Files panel at that
+line. Relative paths resolve against the folder the shell reports (OSC 7 /
+OSC 9;9), else the project folder.
+
+`Ctrl+Shift+F` finds text in the focused terminal's screen and scrollback
+(case-insensitive unless the query has a capital letter; Enter / Shift+Enter
+step, Esc closes).
 
 ## Project structure
 

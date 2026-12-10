@@ -10,6 +10,14 @@ import { CatalogStore, reconcileArrangementIntoProject } from "./ui/catalogStore
 import { clipboardWriteText } from "./ipc";
 import { FilePanel, type FileContext } from "./filepanel/filePanel";
 import { StatusBar } from "./ui/statusBar";
+import { resolveLinkPath, type PathMatch } from "./term/fileLinks";
+import { isPosixKind } from "./filepanel/target";
+import {
+  AttentionNotifier,
+  notificationsEnabled,
+  setNotificationsEnabled,
+  tauriNotifyPort,
+} from "./ui/attentionNotify";
 import { createRepaintScheduler } from "./ui/repaint";
 import { createShellController, type ShellController } from "./ui/shellController";
 import { installPanelShortcuts, panelShortcutLabel } from "./shortcuts";
@@ -130,6 +138,9 @@ async function boot(): Promise<void> {
     statusBar.update({ paneCount: leaves(nextLayout).length });
   };
 
+  const attentionNotifier = new AttentionNotifier(tauriNotifyPort());
+  // Bound once the file panel exists (below); a click before that is ignored.
+  let openTerminalLink: ((sessionId: string, match: PathMatch) => void) | null = null;
   const workstation = new Workstation(
     {
       root: center,
@@ -142,6 +153,21 @@ async function boot(): Promise<void> {
       onActiveProjectChange: (p) => {
         activeProjectId = p.id;
         statusBar.update({ projectName: p.name, connectionKind: displayKind(p) });
+      },
+      // Jump to a waiting pane in a background project: the sidebar owns the
+      // Project records and spawn configs, so it performs the switch.
+      onRequestProject: (projectId) => {
+        sidebar?.openProjectById(projectId);
+      },
+      // A pane newly needs the person: tell the OS only when they are in
+      // another app (inside the window the ring/badge/status bar say it).
+      onOpenPath: (sessionId, match) => openTerminalLink?.(sessionId, match),
+      onAttentionRaised: (entry, projectId) => {
+        const projectName = store.projects.find((p) => p.id === projectId)?.name ?? null;
+        void attentionNotifier.notify(entry, projectName, {
+          windowFocused: document.hasFocus(),
+          enabled: notificationsEnabled(),
+        });
       },
     },
     layout,
@@ -307,6 +333,19 @@ async function boot(): Promise<void> {
   });
   void filePanel;
 
+  // Ctrl/Cmd+click on a path printed in a terminal: resolve it against the
+  // shell's reported cwd (OSC 7 / 9;9) or else the pane's project folder, show
+  // the Files panel, and open the file there at the printed line.
+  openTerminalLink = (sessionId, match) => {
+    const ctx = resolveContext(sessionId);
+    if (!ctx) return;
+    const base = workstation.paneFor(sessionId)?.cwd ?? ctx.target.cwd;
+    const path = resolveLinkPath(match.path, base, isPosixKind(ctx.target.kind));
+    if (path === null) return;
+    if (filePanelEl.hidden) shellController?.toggleFiles(toolbar.filesToggle);
+    void filePanel.openPath(path, match.line);
+  };
+
   // ── GPU rendering escape hatch ────────────────────────────────────────────
   // A user-flippable switch between the WebGL renderer (default) and xterm's DOM
   // renderer. It exists because the two GPU-side suspects in this codebase — the
@@ -363,6 +402,26 @@ async function boot(): Promise<void> {
   const updater = new UpdateController(updateButton, updateNotice);
   // Let the restored panes connect first; the check itself is a single request.
   setTimeout(() => { void updater.autoCheck(); }, 5000);
+
+  // Desktop notifications for panes that need the person (agent attention).
+  const notifyToggle = document.createElement("button");
+  notifyToggle.type = "button";
+  notifyToggle.className = "toolbar-button notify-toggle";
+  notifyToggle.textContent = "Notify";
+  const syncNotifyToggle = (): void => {
+    const on = notificationsEnabled();
+    notifyToggle.classList.toggle("active", on);
+    notifyToggle.setAttribute("aria-pressed", String(on));
+    notifyToggle.title = on
+      ? "Desktop notification when a pane needs you while you are in another app — click to turn off"
+      : "Desktop notifications OFF — click to turn on";
+  };
+  notifyToggle.addEventListener("click", () => {
+    setNotificationsEnabled(!notificationsEnabled());
+    syncNotifyToggle();
+  });
+  syncNotifyToggle();
+  toolbar.moreContent.append(notifyToggle);
 
   // ── Debug: deterministic blackout repro ───────────────────────────────────
   // The Windows blackout is intermittent, which is why two previous fixes were
@@ -488,6 +547,14 @@ async function boot(): Promise<void> {
     projectName: project.name,
     connectionKind: displayKind(project),
     paneCount: leaves(workstation.currentLayout).length,
+  });
+
+  // "N waiting" segment: panes whose program asked for the person.
+  workstation.attention.subscribe((entries) => {
+    statusBar.update({ attention: { count: entries.length, message: entries[0]?.message ?? "" } });
+  });
+  statusBar.onAttentionClick(() => {
+    workstation.focusNextAttention();
   });
 
   // Update connection kind whenever the focused pane changes (the kind comes

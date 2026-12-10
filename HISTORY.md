@@ -2,6 +2,73 @@
 
 > Dated changelog, newest first.
 
+## 2026-12-10 — PR #6 병합 + 업데이트 서명 키 설정 (issue #7)
+
+**What:** 앱 내 업데이트(#6)가 동작하도록 서명 키 쌍을 새로 만들었습니다. 비밀키는 저장소 밖
+`~/.tauri/multi_vibe_pro.key`(권한 600)에 두고 GitHub secret `TAURI_SIGNING_PRIVATE_KEY`로 등록했고(비밀번호 없음),
+공개키로 `src-tauri/tauri.conf.json`의 `plugins.updater.pubkey`를 교체했습니다. main과 충돌하던 #6을 합쳤습니다.
+충돌 정리: 터미널 검색은 #6 설명대로 하나만 남겼습니다(main의 `findBar.ts` 유지, #6의 `src/term/search.ts`와
+`tests/ui/terminal-search.spec.ts`, 관련 CSS 제거). `lib.rs`에는 notification 플러그인과 updater/process setup을 둘 다,
+`main.ts`의 more 메뉴에는 Notify와 Check for updates를 둘 다 넣었습니다. #6이 올린 Tauri 2.13을 따르고
+`@tauri-apps/api`를 `~2.13.0`으로 맞췄습니다(크레이트 tauri 2.13과 minor 일치 필요).
+
+**Why:** issue #7. 서명 키가 없으면 CI가 서명되지 않은 빌드만 만들고 `latest.json`을 올리지 않습니다.
+
+**Evidence:** `test:unit` 254/254, Playwright Chromium 87/87, `cargo +1.92.0 test` 205 통과, `npx tauri info`에서
+npm·크레이트 버전 일치 확인. Tauri 2.13은 rustc 1.92 이상이 필요해 로컬에 1.92.0 툴체인을 추가했습니다(기본 툴체인은 그대로 1.88).
+
+## 2026-12-10 — Windows CI: SFTP 위험 이름 테스트 실패 원인 수정 (테스트 fixture)
+
+**What:** `hostile_remote_names_never_leave_the_destination_folder`가 Windows에서만 실패(`skipped` 0, 기대 2)하던 문제를
+고쳤습니다. 테스트용 SFTP 서버(`FsSftp`)가 원격 이름을 로컬 디스크에 그대로 저장했는데, Windows에서 `\`는 경로 구분자이고
+`:`는 NTFS 스트림 표시라서 `..\evil.txt`, `C:evil.txt` 파일이 가짜 서버에 아예 생기지 않았습니다. 그래서 건너뛸 대상이
+없었던 것입니다. 이제 fixture가 `%`, `\`, `:`를 디스크에서 이스케이프해 저장하고(`sftp_disk_name`/`sftp_remote_name`),
+테스트는 먼저 서버가 두 이름을 실제로 나열하는지 확인합니다(파일이 없어서 그냥 통과하는 일을 막음).
+
+**Why:** 전송 엔진의 이름 검사(`safe_entry_name`)는 모든 OS에서 두 이름을 거부하고 단위 테스트로도 확인됩니다.
+문제는 Windows에서 테스트가 위험 이름을 재현하지 못한 것이었습니다.
+
+**Evidence:** macOS `cargo test` 201 통과(신규 이름 왕복 테스트 1개). UI compatibility 워크플로(run 48503238952)가 windows-latest·macos-latest 모두 통과했습니다.
+
+## 2026-12-10 — 터미널에 찍힌 파일 경로를 Ctrl/⌘+클릭해서 Files 패널에서 열기 (doriterm 채용 D)
+
+**What:** 에이전트·컴파일러가 출력한 `src/a.ts:12`, `./x.rs:4:2`, `C:\work\x.py(12,5)` 같은 경로에 마우스를
+올리면 밑줄이 생기고, Ctrl(⌘)+클릭하면 Files 패널이 열리면서 그 파일을 해당 줄에 맞춰 보여줍니다(줄 강조).
+셸이 OSC 7 / OSC 9;9로 알려준 현재 폴더를 기준으로, 없으면 프로젝트 폴더를 기준으로 상대 경로를 풉니다.
+일반 클릭은 아무것도 열지 않습니다(선택·포커스 동작 유지).
+
+**Why:** `.omc/plans/doriterm-adoption.md` P2-D. 에이전트가 고친 파일을 확인하려면 경로를 복사해 Files 패널에서
+찾아가야 했습니다.
+
+**Evidence:** `test:unit` 246/246(신규 `fileLinks` 9: 경로 패턴, URL·버전 제외, 한글 이름, 넓은 글자 열 매핑,
+POSIX/Windows 해석, OSC 7/9;9), Playwright Chromium 85/85(신규 1: OSC 7 → 경로 출력 → 일반 클릭 무반응 →
+Ctrl+클릭 → `C:\work\app\src\a.ts:2`와 강조된 2번째 줄 확인). 테스트를 만들다 xterm이 링크 결과를 행 단위로
+캐시한다는 것을 확인했습니다(출력 도착 전에 hover하면 그 행을 벗어날 때까지 링크가 안 보임). 실사용 영향은 작아서 문서에만 남겼습니다.
+
+## 2026-12-10 — 에이전트 "needs you" 표시 + OS 알림 + 터미널 검색 (doriterm 아이디어 채용)
+
+**What:** (A) 다른 pane의 프로그램이 터미널 알림(OSC 9 / 777 / 99)이나 BEL을 보내면 그 pane에 주황 테두리와
+메시지가 뜨고, 사이드바 프로젝트 행에 개수 배지, 상태바에 "● N waiting"이 표시됩니다. `Ctrl+Alt+J` 또는 상태바
+클릭으로 가장 오래 기다린 pane으로 이동합니다(다른 프로젝트면 프로젝트도 전환). 보면 표시가 사라집니다.
+(B) 창이 비활성일 때만 OS 알림을 보냅니다(`tauri-plugin-notification`, 툴바 more 메뉴의 Notify로 끔).
+(C) `Ctrl+Shift+F` 터미널 검색(`@xterm/addon-search`, smart case, Enter/Shift+Enter, 개수 표시).
+
+**Why:** `.omc/plans/doriterm-adoption.md`의 P1 항목. 여러 pane에서 에이전트를 돌릴 때 어느 pane이 입력을
+기다리는지 돌아다니며 찾아야 했습니다. doriterm은 AGPL-3.0이라 코드는 가져오지 않고 동작만 참고해 새로 구현했습니다.
+
+**Review:** 별도 code-reviewer 검토에서 HIGH 1건을 고쳤습니다. pane을 닫을 때 router가 포커스를 잠깐 다른
+(숨은 프로젝트의) pane에 넘기면서 그 pane의 표시를 지우던 문제입니다. 이제 실제로 보이는 pane만 지웁니다. 함께 고친 것:
+이미 포커스된 pane은 클릭/입력/창 복귀(visibilitychange)로 표시를 지우고, OSC 99 미완성 청크는 16개로 제한하며,
+재생성 후 검색 하이라이트를 다시 계산합니다.
+
+**Evidence:** `tsc` clean, `test:unit` 237/237(신규 21: `attention` 13, `attentionNotify` 5, `findBar` 3),
+Playwright Chromium 84/84(신규 `tests/ui/attention-find.spec.ts` 4), `cargo test` 200 통과, `cargo build` OK.
+로컬 rustc 1.88 때문에 crate는 `~2.4`, `notify-rust`는 4.11.7로 고정했습니다. Cargo.lock에서 기존 crate 몇 개의
+`windows-sys`/`getrandom` 의존이 이미 그래프에 있는 버전(허용 범위 안)으로 통일됐습니다.
+`cargo check --target x86_64-pc-windows-msvc`에서 알림 crate들과 windows-sys는 컴파일됐고, 실패는 C 툴체인이 필요한
+`ring`과 우리 crate의 빌드 스크립트뿐입니다(main도 동일). 실제 Windows 빌드는 CI에서 확인해야 합니다. 실기기(Windows WebView2, 실제
+Claude Code/Codex, tmux 경유 SSH)는 TODO의 on-device gate로 남겼습니다.
+
 ## 2026-11-24 — SSH 파일 복사·붙여넣기 (Transfer 팝업)
 
 **What:** SSH pane이 포커스일 때 툴바 **Transfer**(`Ctrl+Alt+U` / `Cmd+Option+U`)로 2-pane 팝업을 엽니다.

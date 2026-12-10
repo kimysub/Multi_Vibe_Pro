@@ -677,6 +677,109 @@ body {
   border-color: #3b82f6;
 }
 
+/* Agent attention: a program in this pane asked for the person (OSC 9/777/99
+   or BEL) while nobody was looking. Cleared by focusing the pane. */
+.pane.needs-attention {
+  border-color: #d29922;
+}
+
+.pane.needs-attention::before {
+  content: "● " attr(data-attention);
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 15;
+  max-width: calc(100% - 48px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background-color: rgba(43, 32, 10, 0.92);
+  color: #e3b341;
+  font: 11px/16px system-ui, sans-serif;
+  pointer-events: none;
+}
+
+.find-bar {
+  position: absolute;
+  top: 28px;
+  right: 6px;
+  z-index: 16;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid #3b3b3b;
+  border-radius: 6px;
+  background: #252526;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  font: 12px system-ui, sans-serif;
+  color: #cccccc;
+}
+
+.find-bar[hidden] {
+  display: none;
+}
+
+.find-input {
+  width: 180px;
+  padding: 2px 6px;
+  border: 1px solid #3b3b3b;
+  border-radius: 3px;
+  background: #1e1e1e;
+  color: inherit;
+  font: inherit;
+}
+
+.find-input:focus {
+  outline: 1px solid #3b82f6;
+}
+
+.find-count {
+  min-width: 56px;
+  color: #8a8a8a;
+  text-align: center;
+}
+
+.find-button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.find-button:hover {
+  background: #3a3a3a;
+}
+
+.status-attention {
+  padding: 0 6px;
+  border: 0;
+  border-radius: 3px;
+  background: #3a2c0c;
+  color: #e3b341;
+  font: inherit;
+  cursor: pointer;
+}
+
+.project-attention {
+  flex: none;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #d29922;
+  color: #1e1e1e;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+}
+
 /* ── Bottom status bar (plan W9-sb) ─────────────────────────────────────── */
 #status-bar {
   grid-column: 1 / -1;
@@ -1961,51 +2064,6 @@ body.divider-dragging-vertical * {
 .archived-action.delete {
   color: #f08080;
 }
-
-/* Find-in-terminal bar (Ctrl+Shift+F): floats over the pane's top-right so the
-   terminal never resizes while searching. */
-.terminal-search {
-  position: absolute;
-  top: 28px;
-  right: 8px;
-  z-index: 16;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  max-width: calc(100% - 16px);
-  padding: 4px 6px;
-  box-sizing: border-box;
-  background: #252526;
-  border: 1px solid #454545;
-  border-radius: 6px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
-  font: 12px/1.4 system-ui, sans-serif;
-  color: #e6e6e6;
-}
-.terminal-search[hidden] { display: none; }
-.terminal-search input[type="search"] {
-  width: 180px;
-  min-width: 60px;
-  flex: 1 1 auto;
-  padding: 2px 6px;
-  border: 1px solid #3c3c3c;
-  border-radius: 4px;
-  background: #1e1e1e;
-  color: #e6e6e6;
-}
-.terminal-search label { display: flex; align-items: center; gap: 2px; color: #bdbdbd; cursor: pointer; }
-.terminal-search button {
-  min-width: 22px;
-  height: 22px;
-  padding: 0 4px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: #e6e6e6;
-  cursor: pointer;
-}
-.terminal-search button:hover { background: #3a3a3a; }
-.terminal-search-status { min-width: 48px; color: #bdbdbd; white-space: nowrap; }
 
 /* In-app update progress / result in the status bar. */
 .update-notice { color: #93c5fd; }

@@ -22,6 +22,49 @@
   - [ ] **New version line** — when cutting `0.2.x`, bump the base version in `tauri.conf.json` +
     `package.json` (the run-number suffix is appended automatically in CI).
 
+## P1 — 2026-12-10 In-app updates (#6 merged, issue #7)
+
+- [x] Signing key pair generated; `TAURI_SIGNING_PRIVATE_KEY` secret set; public key in `tauri.conf.json`.
+- [ ] **Owner:** back up `~/.tauri/multi_vibe_pro.key` to a password manager. If it is lost, installed apps can
+      never receive another update.
+- [ ] Build Windows log: no `TAURI_SIGNING_PRIVATE_KEY is not set` warning; `Finished 2 updater signatures`.
+- [ ] `latest` release lists `latest.json`, `MultiVibePro_<ver>_x64-setup.exe`, `MultiVibePro_<ver>_x64_en-US.msi`;
+      `curl -sL https://github.com/kimysub/Multi_Vibe_Pro/releases/download/latest/latest.json` shows the new
+      version and a non-empty signature.
+- [ ] End to end on Windows: install one build, push again, More → Check for updates installs and restarts.
+- [ ] Local builds now need rustc ≥ 1.92 (Tauri 2.13): use `cargo +1.92.0 …` or update the default toolchain.
+
+## P0 — 2026-12-10 Windows CI: SFTP hostile-name test fails on Windows only
+
+- [x] Cause: the test FIXTURE, not the engine. `FsSftp` stored remote names verbatim on the local disk; on
+      Windows `\` is a separator and `:` an NTFS stream marker, so `..\evil.txt` / `C:evil.txt` never existed on
+      the fake server and nothing was there to skip. The fixture now escapes `%`, `\`, `:` on disk
+      (`sftp_disk_name`), and the test first asserts the server lists both names. (2026-12-10)
+- [x] Confirmed green on windows-latest and macos-latest (UI compatibility run 48503238952, 2026-12-10).
+
+## P1 — 2026-12-10 doriterm 채용: agent attention + notifications + find (`.omc/plans/doriterm-adoption.md`)
+
+- [x] A. "needs you" marks from OSC 9/777/99 + BEL, sidebar badge, status bar segment, `Ctrl+Alt+J` jump.
+- [x] B. OS notification when the window is not focused (`tauri-plugin-notification`), Notify toggle.
+- [x] C. Find in terminal (`Ctrl+Shift+F`, smart case).
+- [ ] On-device (Windows): run Claude Code with `claude config set --global preferredNotifChannel iterm2`
+      (OSC 9) in a local pane, switch to another pane, confirm the ring/badge/status bar; minimize the
+      window and confirm one Windows toast per finished turn.
+- [ ] On-device: same inside an SSH pane (tmux). If OSC 9 does not come through, try
+      `preferredNotifChannel terminal_bell`, and decide whether `tmux::launcher` should set
+      `allow-passthrough on` (changes the byte-exact builders — needs its own review).
+- [ ] On-device: Windows toast permission/first-run behaviour of the unsigned build; the toast has no
+      click-to-focus yet (plugin limitation on desktop) — decide if that matters.
+- [ ] Playwright WebKit run of `tests/ui/attention-find.spec.ts` (WebKit not installed on the dev box).
+- [x] D. Clickable file paths in terminal output → Files panel at the printed line (Ctrl/Cmd+click);
+      cwd from OSC 7 / OSC 9;9, else the project folder. (2026-12-10)
+- [ ] D follow-ups: a path that wraps across rows is not joined; `~/…` is not resolved (remote home
+      unknown); SSH panes report no cwd through tmux, so relative paths resolve against the project
+      folder — consider tmux `#{pane_current_path}`. On-device: PowerShell/WSL prompts that emit OSC 7/9;9.
+- [ ] E. Hold input while a link is down (≤4 KB / 10 s, then drop with an "unsent" notice) — with W4 reconnect.
+- [ ] F. Per-frame output cap (16 KB/frame) — only after the P0 IME/blackout gates finish (one variable at a time).
+- [ ] G/H. Mobile browse mode + pinch zoom; agent-kind label from the foreground process.
+
 ## P0 — 2026-11-24 SSH file transfer popup: on-device gate
 
 - [ ] Windows, real SSH host: upload a folder with nested subfolders and Korean file names, then download it back. Confirm the bytes match (`sha256sum` on the host vs `Get-FileHash` locally).
