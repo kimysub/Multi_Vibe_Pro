@@ -294,6 +294,15 @@ sidebar; see `.omc/plans/doriterm-adoption.md`.
   letter makes the query case-sensitive). The bar is a plain `<input>` so the
   global chord handler ignores keys typed into it, and Enter during an IME
   composition never steps to the next match.
+- **File links** (`src/term/fileLinks.ts`): `Pane.registerFileLinks` runs an xterm
+  link provider over one buffer row at a time, building the row text from cells
+  so wide (CJK) glyphs keep link ranges on the right columns. Ctrl/Cmd+click →
+  `WorkstationDeps.onOpenPath` → `main.ts` resolves against the shell's reported
+  cwd (OSC 7, or Windows Terminal's OSC 9;9 — taken before the attention parser
+  sees OSC 9) or the pane's project folder → `FilePanel.openPath(path, line)`,
+  which shows the file read-only with the line highlighted. A `pinnedMain` flag
+  keeps the panel's own reloads (after the focus change the click caused) from
+  replacing that view until the person navigates the panel.
 - **Known gap:** inside tmux (every SSH pane) OSC 9/777/99 do not reach the
   outer terminal unless the program wraps them for passthrough; BEL does (tmux
   `bell-action any`). On-device check in TODO.

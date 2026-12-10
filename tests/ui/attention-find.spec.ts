@@ -97,3 +97,40 @@ test("find bar: smart case, counts, Enter steps, Esc closes", async ({ uiApp }) 
   await input.press("Escape");
   await expect(bar).toBeHidden();
 });
+
+test("Ctrl/Cmd+click on a printed path opens it in Files at that line", async ({ uiApp }) => {
+  await uiApp.open();
+  const page = uiApp.page;
+  const pane = page.locator(".pane").first();
+  await pane.click();
+  // The shell reports its folder (OSC 7), then an agent prints a relative path.
+  await emitOutput(uiApp, 100, "\x1b]7;file:///C:/work/app\x07src/a.ts:2 was edited\r\n");
+
+  const screen = pane.locator(".xterm-screen");
+  const box = await screen.boundingBox();
+  if (box === null) throw new Error("terminal screen must be visible");
+  // The path starts at row 1, column 1: a point just inside the top-left
+  // corner of the screen is on its first cell whatever the cell size.
+  const x = box.x + 3;
+  const y = box.y + 3;
+  // xterm writes output asynchronously and caches link results per ROW, so a
+  // hover that raced the write keeps seeing an empty row until the pointer
+  // leaves it: step off to a lower row and back until the link's hint shows.
+  await expect(async () => {
+    await page.mouse.move(x, y + 60);
+    await page.mouse.move(x, y);
+    await expect(pane).toHaveAttribute("title", /click to open in Files/, { timeout: 250 });
+  }).toPass({ timeout: 5_000 });
+  // A plain click (selecting, focusing) must not open anything.
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(page.locator("#file-panel .lg-main-label")).toHaveCount(0);
+  await page.keyboard.down("Control");
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.keyboard.up("Control");
+
+  const label = page.locator("#file-panel .lg-main-label");
+  await expect(label).toHaveText("C:\\work\\app\\src\\a.ts:2");
+  await expect(page.locator("#file-panel .cm-target-line")).toHaveText("second");
+});

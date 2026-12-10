@@ -2,6 +2,21 @@
 
 > Dated changelog, newest first.
 
+## 2026-12-10 — 터미널에 찍힌 파일 경로를 Ctrl/⌘+클릭해서 Files 패널에서 열기 (doriterm 채용 D)
+
+**What:** 에이전트·컴파일러가 출력한 `src/a.ts:12`, `./x.rs:4:2`, `C:\work\x.py(12,5)` 같은 경로에 마우스를
+올리면 밑줄이 생기고, Ctrl(⌘)+클릭하면 Files 패널이 열리면서 그 파일을 해당 줄에 맞춰 보여줍니다(줄 강조).
+셸이 OSC 7 / OSC 9;9로 알려준 현재 폴더를 기준으로, 없으면 프로젝트 폴더를 기준으로 상대 경로를 풉니다.
+일반 클릭은 아무것도 열지 않습니다(선택·포커스 동작 유지).
+
+**Why:** `.omc/plans/doriterm-adoption.md` P2-D. 에이전트가 고친 파일을 확인하려면 경로를 복사해 Files 패널에서
+찾아가야 했습니다.
+
+**Evidence:** `test:unit` 246/246(신규 `fileLinks` 9: 경로 패턴, URL·버전 제외, 한글 이름, 넓은 글자 열 매핑,
+POSIX/Windows 해석, OSC 7/9;9), Playwright Chromium 85/85(신규 1: OSC 7 → 경로 출력 → 일반 클릭 무반응 →
+Ctrl+클릭 → `C:\work\app\src\a.ts:2`와 강조된 2번째 줄 확인). 테스트를 만들다 xterm이 링크 결과를 행 단위로
+캐시한다는 것을 확인했습니다(출력 도착 전에 hover하면 그 행을 벗어날 때까지 링크가 안 보임). 실사용 영향은 작아서 문서에만 남겼습니다.
+
 ## 2026-12-10 — 에이전트 "needs you" 표시 + OS 알림 + 터미널 검색 (doriterm 아이디어 채용)
 
 **What:** (A) 다른 pane의 프로그램이 터미널 알림(OSC 9 / 777 / 99)이나 BEL을 보내면 그 pane에 주황 테두리와

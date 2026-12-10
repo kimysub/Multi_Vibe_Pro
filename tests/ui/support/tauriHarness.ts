@@ -171,6 +171,7 @@ function installTauriHarness(options: {
       return "unknown";
     }
     if (command === "fs_list_dir") return [];
+    if (command === "fs_read_file") return "first\nsecond\nthird\n";
     if (command.startsWith("vcs_")) return "";
     return null;
   };

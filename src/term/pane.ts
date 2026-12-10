@@ -28,6 +28,7 @@ import { shouldDeferRebuild } from "./rebuildDefer";
 import { buildTerminalOptions } from "./terminalOptions";
 import { SearchAddon } from "@xterm/addon-search";
 import { FindBar } from "./findBar";
+import { cellRange, findPathLinks, parseCwdOsc, rowText, type CellInfo, type PathMatch } from "./fileLinks";
 import { Osc99Assembler, parseOsc777, parseOsc9, type AttentionSignal } from "./attention";
 import { DECRQM_ANSI, DECRQM_DEC, decrqmMode, decrqmReply } from "./decrqm";
 import { reapParamsFor } from "./persistence";
@@ -164,7 +165,13 @@ export interface PaneCallbacks {
   /** A program in this pane asked for the person (OSC 9/777/99 notification or
    *  BEL). The layout decides whether that marks the pane (see attention.ts). */
   onAttention?: (sessionId: string, signal: AttentionSignal) => void;
+  /** Ctrl/Cmd+click on a file path printed in this pane (see fileLinks.ts). */
+  onOpenPath?: (sessionId: string, match: PathMatch) => void;
 }
+
+const LINK_HINT = /Mac|iPhone|iPad/.test(navigator.platform)
+  ? "⌘+click to open in Files"
+  : "Ctrl+click to open in Files";
 
 /**
  * A live terminal pane. Created ONCE per frontend session id; the layout moves
@@ -188,6 +195,9 @@ export class Pane {
   private readonly onAttention: ((sessionId: string, signal: AttentionSignal) => void) | undefined;
   /** Joins chunked kitty notifications; lives on the pane so a rebuild keeps it. */
   private readonly osc99 = new Osc99Assembler();
+  private readonly onOpenPath: ((sessionId: string, match: PathMatch) => void) | undefined;
+  /** The working folder the shell last reported (OSC 7 / OSC 9;9), if any. */
+  private reportedCwd: string | null = null;
   /** Rebuilt with the terminal (buildTerminal); the bar is created on first use. */
   private search!: SearchAddon;
   private findBar: FindBar | null = null;
@@ -308,6 +318,7 @@ export class Pane {
     this.spawnConfig = spawn;
     this.onRequestFocus = callbacks.onRequestFocus;
     this.onAttention = callbacks.onAttention;
+    this.onOpenPath = callbacks.onOpenPath;
     this.hasInjectedBackend = opts.backend !== undefined;
     this.backend = opts.backend ?? {
       spawn: async (config, onEvent) => {
@@ -469,11 +480,24 @@ export class Pane {
       if (signal) this.onAttention?.(this.sessionId, signal);
       return true;
     };
-    term.parser.registerOscHandler(9, (data) => raise(parseOsc9(data)));
+    term.parser.registerOscHandler(9, (data) => {
+      const cwd = parseCwdOsc(9, data); // OSC 9;9 — Windows Terminal cwd
+      if (cwd !== null) {
+        this.reportedCwd = cwd;
+        return true;
+      }
+      return raise(parseOsc9(data));
+    });
+    term.parser.registerOscHandler(7, (data) => {
+      const cwd = parseCwdOsc(7, data);
+      if (cwd !== null) this.reportedCwd = cwd;
+      return true;
+    });
     term.parser.registerOscHandler(777, (data) => raise(parseOsc777(data)));
     term.parser.registerOscHandler(99, (data) => raise(this.osc99.feed(data)));
     term.onBell(() => raise({ source: "bell", message: "" }));
     this.findBar?.refresh(); // a rebuild dropped the old highlights
+    this.registerFileLinks(term);
 
     // Input: UTF-8 keystrokes. Traced so the dump shows what actually reached
     // the PTY next to the composition events that produced it — the only way to
@@ -1431,6 +1455,52 @@ export class Pane {
 
   focus(): void {
     this.term.focus();
+  }
+
+  /** The shell's last reported working folder (OSC 7 / 9;9), or null. */
+  get cwd(): string | null {
+    return this.reportedCwd;
+  }
+
+  /** Underline file paths on hover; Ctrl/Cmd+click asks the host to open one.
+   *  Columns come from the cells, so wide (CJK) glyphs before a path do not
+   *  shift its range. One row at a time: a path that wraps is not joined. */
+  private registerFileLinks(term: Terminal): void {
+    term.registerLinkProvider({
+      provideLinks: (y, callback) => {
+        const row = term.buffer.active.getLine(y - 1);
+        if (!row || !this.onOpenPath) {
+          callback(undefined);
+          return;
+        }
+        const cells: CellInfo[] = [];
+        let cell = row.getCell(0);
+        for (let x = 0; x < row.length; x++) {
+          cell = row.getCell(x, cell);
+          cells.push(cell ? { chars: cell.getChars(), width: cell.getWidth() } : { chars: " ", width: 1 });
+        }
+        const { text, colOf, widthOf } = rowText(cells);
+        const links = findPathLinks(text).map((match) => {
+          const { startX, endX } = cellRange(match, colOf, widthOf);
+          return {
+            range: { start: { x: startX, y }, end: { x: endX, y } },
+            text: text.slice(match.start, match.end),
+            decorations: { underline: true, pointerCursor: true },
+            activate: (event: MouseEvent) => {
+              if (!(event.ctrlKey || event.metaKey)) return;
+              this.onOpenPath?.(this.sessionId, match);
+            },
+            hover: () => {
+              this.container.title = LINK_HINT;
+            },
+            leave: () => {
+              this.container.removeAttribute("title");
+            },
+          };
+        });
+        callback(links.length > 0 ? links : undefined);
+      },
+    });
   }
 
   /** Open (or re-focus) the find bar, seeded with a one-line selection. */
