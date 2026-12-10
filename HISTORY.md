@@ -13,7 +13,7 @@
 **Why:** 전송 엔진의 이름 검사(`safe_entry_name`)는 모든 OS에서 두 이름을 거부하고 단위 테스트로도 확인됩니다.
 문제는 Windows에서 테스트가 위험 이름을 재현하지 못한 것이었습니다.
 
-**Evidence:** macOS `cargo test` 201 통과(신규 이름 왕복 테스트 1개). Windows 확인은 UI compatibility 워크플로 결과로 남깁니다.
+**Evidence:** macOS `cargo test` 201 통과(신규 이름 왕복 테스트 1개). UI compatibility 워크플로(run 48503238952)가 windows-latest·macos-latest 모두 통과했습니다.
 
 ## 2026-12-10 — 터미널에 찍힌 파일 경로를 Ctrl/⌘+클릭해서 Files 패널에서 열기 (doriterm 채용 D)
 

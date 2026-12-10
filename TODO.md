@@ -28,7 +28,7 @@
       Windows `\` is a separator and `:` an NTFS stream marker, so `..\evil.txt` / `C:evil.txt` never existed on
       the fake server and nothing was there to skip. The fixture now escapes `%`, `\`, `:` on disk
       (`sftp_disk_name`), and the test first asserts the server lists both names. (2026-12-10)
-- [ ] Confirm green on windows-latest (UI compatibility workflow).
+- [x] Confirmed green on windows-latest and macos-latest (UI compatibility run 48503238952, 2026-12-10).
 
 ## P1 — 2026-12-10 doriterm 채용: agent attention + notifications + find (`.omc/plans/doriterm-adoption.md`)
 
