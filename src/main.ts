@@ -10,6 +10,12 @@ import { CatalogStore, reconcileArrangementIntoProject } from "./ui/catalogStore
 import { clipboardWriteText } from "./ipc";
 import { FilePanel, type FileContext } from "./filepanel/filePanel";
 import { StatusBar } from "./ui/statusBar";
+import {
+  AttentionNotifier,
+  notificationsEnabled,
+  setNotificationsEnabled,
+  tauriNotifyPort,
+} from "./ui/attentionNotify";
 import { createRepaintScheduler } from "./ui/repaint";
 import { createShellController, type ShellController } from "./ui/shellController";
 import { installPanelShortcuts, panelShortcutLabel } from "./shortcuts";
@@ -129,6 +135,7 @@ async function boot(): Promise<void> {
     statusBar.update({ paneCount: leaves(nextLayout).length });
   };
 
+  const attentionNotifier = new AttentionNotifier(tauriNotifyPort());
   const workstation = new Workstation(
     {
       root: center,
@@ -141,6 +148,20 @@ async function boot(): Promise<void> {
       onActiveProjectChange: (p) => {
         activeProjectId = p.id;
         statusBar.update({ projectName: p.name, connectionKind: displayKind(p) });
+      },
+      // Jump to a waiting pane in a background project: the sidebar owns the
+      // Project records and spawn configs, so it performs the switch.
+      onRequestProject: (projectId) => {
+        sidebar?.openProjectById(projectId);
+      },
+      // A pane newly needs the person: tell the OS only when they are in
+      // another app (inside the window the ring/badge/status bar say it).
+      onAttentionRaised: (entry, projectId) => {
+        const projectName = store.projects.find((p) => p.id === projectId)?.name ?? null;
+        void attentionNotifier.notify(entry, projectName, {
+          windowFocused: document.hasFocus(),
+          enabled: notificationsEnabled(),
+        });
       },
     },
     layout,
@@ -347,6 +368,26 @@ async function boot(): Promise<void> {
   syncGpuToggle();
   toolbar.moreContent.append(gpuToggle);
 
+  // Desktop notifications for panes that need the person (agent attention).
+  const notifyToggle = document.createElement("button");
+  notifyToggle.type = "button";
+  notifyToggle.className = "toolbar-button notify-toggle";
+  notifyToggle.textContent = "Notify";
+  const syncNotifyToggle = (): void => {
+    const on = notificationsEnabled();
+    notifyToggle.classList.toggle("active", on);
+    notifyToggle.setAttribute("aria-pressed", String(on));
+    notifyToggle.title = on
+      ? "Desktop notification when a pane needs you while you are in another app — click to turn off"
+      : "Desktop notifications OFF — click to turn on";
+  };
+  notifyToggle.addEventListener("click", () => {
+    setNotificationsEnabled(!notificationsEnabled());
+    syncNotifyToggle();
+  });
+  syncNotifyToggle();
+  toolbar.moreContent.append(notifyToggle);
+
   // ── Debug: deterministic blackout repro ───────────────────────────────────
   // The Windows blackout is intermittent, which is why two previous fixes were
   // declared done without ever being disproven. This drives the exact user path
@@ -471,6 +512,14 @@ async function boot(): Promise<void> {
     projectName: project.name,
     connectionKind: displayKind(project),
     paneCount: leaves(workstation.currentLayout).length,
+  });
+
+  // "N waiting" segment: panes whose program asked for the person.
+  workstation.attention.subscribe((entries) => {
+    statusBar.update({ attention: { count: entries.length, message: entries[0]?.message ?? "" } });
+  });
+  statusBar.onAttentionClick(() => {
+    workstation.focusNextAttention();
   });
 
   // Update connection kind whenever the focused pane changes (the kind comes

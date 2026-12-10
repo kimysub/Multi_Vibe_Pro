@@ -264,3 +264,36 @@ multi-chunk files, skip and overwrite, mid-file cancel in both directions,
 hostile names, and a missing source. The popup runs in Playwright against an
 in-memory backend (`tests/manual/transfer-fixture.ts`). Real hosts, large files
 and the Windows build are the on-device gate (TODO).
+
+## 9. Agent attention + find (`src/term/attention.ts`, `src/term/findBar.ts`, `src/ui/attentionNotify.ts`)
+
+Idea borrowed (not code — the source is AGPL-3.0) from doriterm's "needs you"
+sidebar; see `.omc/plans/doriterm-adoption.md`.
+
+- **Signals.** `Pane.buildTerminal` registers xterm OSC handlers for 9 (iTerm2
+  style; ConEmu numeric sub-commands such as `9;4` progress are ignored), 777
+  (`notify;title;body`) and 99 (kitty, chunks joined by `i=` id), plus
+  `term.onBell`. They are re-registered on every rebuild; the OSC 99 assembler
+  lives on the Pane so a rebuild does not lose a half-received notification.
+- **One mark per pane.** `Workstation` owns an `AttentionTracker`. A signal
+  marks a pane only when the person is NOT viewing it (window focused + focused
+  pane + not hidden by a project switch or zoom). A marked pane keeps its first
+  place in the queue. Focus change, the window regaining focus on the focused
+  pane, and pane removal clear it.
+- **Surfaces.** The pane gets `.needs-attention` (amber ring + message pill),
+  the sidebar row a count badge (updated in place, no full re-render), the
+  status bar "● N waiting". `Ctrl+Alt+J` or a click on that segment focuses the
+  oldest waiting pane; one in a background project is reached through
+  `WorkstationDeps.onRequestProject` → `Sidebar.openProjectById` (the sidebar
+  owns Project records and spawn configs).
+- **OS notification** (`tauri-plugin-notification`, crate `~2.4` and npm `~2.4.0`
+  kept on the same minor) only when the window is not focused; permission is
+  asked once per session; "Notify" in the toolbar's more menu turns it off
+  (`localStorage["mvp:attention-notify"]`).
+- **Find** (`Ctrl+Shift+F`): `@xterm/addon-search` with smart case (a capital
+  letter makes the query case-sensitive). The bar is a plain `<input>` so the
+  global chord handler ignores keys typed into it, and Enter during an IME
+  composition never steps to the next match.
+- **Known gap:** inside tmux (every SSH pane) OSC 9/777/99 do not reach the
+  outer terminal unless the program wraps them for passthrough; BEL does (tmux
+  `bell-action any`). On-device check in TODO.

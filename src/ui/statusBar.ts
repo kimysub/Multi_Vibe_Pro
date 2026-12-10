@@ -6,6 +6,8 @@ export interface StatusBarState {
   paneCount?: number;
   /** Focused pane's I/O counters, preformatted (null hides the segment). */
   io?: string | null;
+  /** Panes waiting for the person, and the oldest one's text (0 hides it). */
+  attention?: { count: number; message: string };
 }
 
 export class StatusBar {
@@ -14,6 +16,7 @@ export class StatusBar {
   private readonly kindSeg: HTMLElement;
   private readonly panesSeg: HTMLElement;
   private readonly ioSeg: HTMLButtonElement;
+  private readonly attentionSeg: HTMLButtonElement;
 
   constructor(el: HTMLElement) {
     this.root = el;
@@ -40,7 +43,17 @@ export class StatusBar {
       "Focused pane I/O — typed→backend / backend→screen bytes, ⌖ cursor " +
       "(⚠ = failed writes). Click: force repaint + copy diagnostics.";
 
-    this.root.append(this.projectSeg, this.kindSeg, this.panesSeg, this.ioSeg);
+    this.attentionSeg = document.createElement("button");
+    this.attentionSeg.type = "button";
+    this.attentionSeg.className = "status-segment status-attention";
+    this.attentionSeg.hidden = true;
+
+    this.root.append(this.projectSeg, this.kindSeg, this.panesSeg, this.attentionSeg, this.ioSeg);
+  }
+
+  /** Wire the "N waiting" segment's click (jump to the oldest waiting pane). */
+  onAttentionClick(handler: () => void): void {
+    this.attentionSeg.addEventListener("click", handler);
   }
 
   /** Wire the ⇅ segment's click (force repaint + diagnostic copy). */
@@ -72,6 +85,15 @@ export class StatusBar {
       this.panesSeg.textContent =
         paneCount === 1 ? "1 pane" : `${paneCount} panes`;
       this.panesSeg.hidden = paneCount === 0;
+    }
+
+    if (state.attention !== undefined) {
+      const { count, message } = state.attention;
+      this.attentionSeg.hidden = count === 0;
+      this.attentionSeg.textContent = count === 1 ? "● 1 waiting" : `● ${count} waiting`;
+      const hint = message ? `Oldest: ${message}\n` : "";
+      this.attentionSeg.title = `${hint}Click or Ctrl+Alt+J: jump to the pane that needs you`;
+      this.attentionSeg.setAttribute("aria-label", `${count} pane${count === 1 ? "" : "s"} waiting for you`);
     }
 
     if (io !== undefined) {

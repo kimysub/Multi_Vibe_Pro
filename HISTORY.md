@@ -2,6 +2,30 @@
 
 > Dated changelog, newest first.
 
+## 2026-12-10 — 에이전트 "needs you" 표시 + OS 알림 + 터미널 검색 (doriterm 아이디어 채용)
+
+**What:** (A) 다른 pane의 프로그램이 터미널 알림(OSC 9 / 777 / 99)이나 BEL을 보내면 그 pane에 주황 테두리와
+메시지가 뜨고, 사이드바 프로젝트 행에 개수 배지, 상태바에 "● N waiting"이 표시됩니다. `Ctrl+Alt+J` 또는 상태바
+클릭으로 가장 오래 기다린 pane으로 이동합니다(다른 프로젝트면 프로젝트도 전환). 보면 표시가 사라집니다.
+(B) 창이 비활성일 때만 OS 알림을 보냅니다(`tauri-plugin-notification`, 툴바 more 메뉴의 Notify로 끔).
+(C) `Ctrl+Shift+F` 터미널 검색(`@xterm/addon-search`, smart case, Enter/Shift+Enter, 개수 표시).
+
+**Why:** `.omc/plans/doriterm-adoption.md`의 P1 항목. 여러 pane에서 에이전트를 돌릴 때 어느 pane이 입력을
+기다리는지 돌아다니며 찾아야 했습니다. doriterm은 AGPL-3.0이라 코드는 가져오지 않고 동작만 참고해 새로 구현했습니다.
+
+**Review:** 별도 code-reviewer 검토에서 HIGH 1건을 고쳤습니다. pane을 닫을 때 router가 포커스를 잠깐 다른
+(숨은 프로젝트의) pane에 넘기면서 그 pane의 표시를 지우던 문제입니다. 이제 실제로 보이는 pane만 지웁니다. 함께 고친 것:
+이미 포커스된 pane은 클릭/입력/창 복귀(visibilitychange)로 표시를 지우고, OSC 99 미완성 청크는 16개로 제한하며,
+재생성 후 검색 하이라이트를 다시 계산합니다.
+
+**Evidence:** `tsc` clean, `test:unit` 237/237(신규 21: `attention` 13, `attentionNotify` 5, `findBar` 3),
+Playwright Chromium 84/84(신규 `tests/ui/attention-find.spec.ts` 4), `cargo test` 200 통과, `cargo build` OK.
+로컬 rustc 1.88 때문에 crate는 `~2.4`, `notify-rust`는 4.11.7로 고정했습니다. Cargo.lock에서 기존 crate 몇 개의
+`windows-sys`/`getrandom` 의존이 이미 그래프에 있는 버전(허용 범위 안)으로 통일됐습니다.
+`cargo check --target x86_64-pc-windows-msvc`에서 알림 crate들과 windows-sys는 컴파일됐고, 실패는 C 툴체인이 필요한
+`ring`과 우리 crate의 빌드 스크립트뿐입니다(main도 동일). 실제 Windows 빌드는 CI에서 확인해야 합니다. 실기기(Windows WebView2, 실제
+Claude Code/Codex, tmux 경유 SSH)는 TODO의 on-device gate로 남겼습니다.
+
 ## 2026-11-24 — SSH 파일 복사·붙여넣기 (Transfer 팝업)
 
 **What:** SSH pane이 포커스일 때 툴바 **Transfer**(`Ctrl+Alt+U` / `Cmd+Option+U`)로 2-pane 팝업을 엽니다.

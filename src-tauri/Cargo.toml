@@ -37,6 +37,7 @@ rand = "0.10"
 uuid = { version = "1.23.3", features = ["v4", "serde"] }
 # SFTP for the W6 tmux provisioner (transport-agnostic; runs over a russh channel).
 russh-sftp = "2"
+tauri-plugin-notification = "~2.4"
 
 [dev-dependencies]
 # Used only by the in-process russh test fixture to feed `Session::data`

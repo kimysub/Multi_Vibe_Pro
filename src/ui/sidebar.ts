@@ -65,6 +65,10 @@ export interface SidebarWorkstation {
   /** Drop a ToDo at screen coords: type its text (no Enter) + pin it at that
    *  pane. Returns false when no live pane is under the point. */
   dropTodoAt(x: number, y: number, todo: { id: string; text: string }): boolean;
+  /** Panes needing the person, per project id (optional: test doubles omit it). */
+  attentionByProject?(): Map<string, number>;
+  /** Re-run `listener` whenever a pane's attention mark changes. */
+  subscribeAttention?(listener: () => void): () => void;
 }
 
 /** The connection types the creation flow offers. */
@@ -124,6 +128,36 @@ export class Sidebar {
       this.closeProjectMenu(this.openMenuProjectId);
     });
     this.render();
+    this.workstation.subscribeAttention?.(() => this.updateAttentionBadges());
+  }
+
+  /** Open the project with this id, as a click on its row would (used to jump
+   *  to a pane that needs the person in a background project). */
+  openProjectById(projectId: string): boolean {
+    const project = this.store.projects.find((p) => p.id === projectId);
+    if (!project) return false;
+    this.openMenuProjectId = null;
+    this.store.select(project.id);
+    this.openProject(project);
+    this.render();
+    return true;
+  }
+
+  /** Refresh each row's "needs you" count in place (no full re-render, so an
+   *  open menu or a form being typed into is left alone). */
+  private updateAttentionBadges(): void {
+    const counts = this.workstation.attentionByProject?.() ?? new Map<string, number>();
+    for (const badge of this.root.querySelectorAll<HTMLElement>(".project-attention")) {
+      this.showAttention(badge, counts.get(badge.dataset.projectId ?? "") ?? 0);
+    }
+  }
+
+  private showAttention(badge: HTMLElement, count: number): void {
+    badge.hidden = count === 0;
+    badge.textContent = String(count);
+    const label = `${count} pane${count === 1 ? "" : "s"} waiting for you`;
+    badge.title = label;
+    badge.setAttribute("aria-label", label);
   }
 
   /** Re-render the whole sidebar from current store state. */
@@ -584,7 +618,10 @@ export class Sidebar {
     const rootPath = project.root_directory || "(default working directory)";
     badge.title = `Root location: checking\n${rootPath}`;
     badge.setAttribute("aria-label", "Root location: checking");
-    heading.append(badge, el("span", "project-name", project.name));
+    const attention = el("span", "project-attention");
+    attention.dataset.projectId = project.id;
+    this.showAttention(attention, this.workstation.attentionByProject?.().get(project.id) ?? 0);
+    heading.append(badge, el("span", "project-name", project.name), attention);
     button.append(heading);
     const showKind = (kind: RootKind): void => {
       badge.textContent = ROOT_LABELS[kind];
