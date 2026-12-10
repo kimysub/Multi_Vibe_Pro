@@ -27,10 +27,10 @@
 - [x] Signing key pair generated; `TAURI_SIGNING_PRIVATE_KEY` secret set; public key in `tauri.conf.json`.
 - [ ] **Owner:** back up `~/.tauri/multi_vibe_pro.key` to a password manager. If it is lost, installed apps can
       never receive another update.
-- [ ] Build Windows log: no `TAURI_SIGNING_PRIVATE_KEY is not set` warning; `Finished 2 updater signatures`.
-- [ ] `latest` release lists `latest.json`, `MultiVibePro_<ver>_x64-setup.exe`, `MultiVibePro_<ver>_x64_en-US.msi`;
+- [x] Build Windows log (run 48509181615): no `TAURI_SIGNING_PRIVATE_KEY is not set` warning; `Finished 2 updater signatures`.
+- [x] `latest` release lists `latest.json`, `MultiVibePro_<ver>_x64-setup.exe`, `MultiVibePro_<ver>_x64_en-US.msi`;
       `curl -sL https://github.com/kimysub/Multi_Vibe_Pro/releases/download/latest/latest.json` shows the new
-      version and a non-empty signature.
+      version and a non-empty signature. (0.1.0-46, signatures present, checked 2026-12-10)
 - [ ] End to end on Windows: install one build, push again, More → Check for updates installs and restarts.
 - [ ] Local builds now need rustc ≥ 1.92 (Tauri 2.13): use `cargo +1.92.0 …` or update the default toolchain.
 
