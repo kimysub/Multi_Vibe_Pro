@@ -22,6 +22,26 @@
   - [ ] **New version line** — when cutting `0.2.x`, bump the base version in `tauri.conf.json` +
     `package.json` (the run-number suffix is appended automatically in CI).
 
+## P1 — 2026-12-10 doriterm 채용: agent attention + notifications + find (`.omc/plans/doriterm-adoption.md`)
+
+- [x] A. "needs you" marks from OSC 9/777/99 + BEL, sidebar badge, status bar segment, `Ctrl+Alt+J` jump.
+- [x] B. OS notification when the window is not focused (`tauri-plugin-notification`), Notify toggle.
+- [x] C. Find in terminal (`Ctrl+Shift+F`, smart case).
+- [ ] On-device (Windows): run Claude Code with `claude config set --global preferredNotifChannel iterm2`
+      (OSC 9) in a local pane, switch to another pane, confirm the ring/badge/status bar; minimize the
+      window and confirm one Windows toast per finished turn.
+- [ ] On-device: same inside an SSH pane (tmux). If OSC 9 does not come through, try
+      `preferredNotifChannel terminal_bell`, and decide whether `tmux::launcher` should set
+      `allow-passthrough on` (changes the byte-exact builders — needs its own review).
+- [ ] On-device: Windows toast permission/first-run behaviour of the unsigned build; the toast has no
+      click-to-focus yet (plugin limitation on desktop) — decide if that matters.
+- [ ] Playwright WebKit run of `tests/ui/attention-find.spec.ts` (WebKit not installed on the dev box).
+- [ ] D. Clickable file paths in terminal output → editor (needs cwd tracking first: OSC 7 / OSC 9;9 /
+      tmux `#{pane_current_path}`).
+- [ ] E. Hold input while a link is down (≤4 KB / 10 s, then drop with an "unsent" notice) — with W4 reconnect.
+- [ ] F. Per-frame output cap (16 KB/frame) — only after the P0 IME/blackout gates finish (one variable at a time).
+- [ ] G/H. Mobile browse mode + pinch zoom; agent-kind label from the foreground process.
+
 ## P0 — 2026-11-24 SSH file transfer popup: on-device gate
 
 - [ ] Windows, real SSH host: upload a folder with nested subfolders and Korean file names, then download it back. Confirm the bytes match (`sha256sum` on the host vs `Get-FileHash` locally).

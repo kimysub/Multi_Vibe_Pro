@@ -82,6 +82,20 @@ not whether a folder exists or is reachable, and update after root edits.
 
 These combinations are reserved by Multi Vibe Pro and operate the local app UI, so they are not sent to a local shell or remote session. Bare terminal control keys such as `Ctrl+B`, `Ctrl+G`, `Ctrl+[`, and `Ctrl+\\` remain terminal input, and bare macOS Option input remains available for terminal characters.
 
+### Agents that need you, and find
+
+When a program in a pane you are not looking at sends a terminal notification
+(OSC 9, OSC 777 `notify`, kitty OSC 99) or a bell, the pane gets an amber ring,
+its project row a count, and the status bar "● N waiting". `Ctrl+Alt+J` (or a
+click on that segment) jumps to the oldest one. While the app window is in the
+background you also get a desktop notification ("Notify" in the toolbar's more
+menu turns it off). For Claude Code, `claude config set --global
+preferredNotifChannel iterm2` makes it send OSC 9.
+
+`Ctrl+Shift+F` finds text in the focused terminal's screen and scrollback
+(case-insensitive unless the query has a capital letter; Enter / Shift+Enter
+step, Esc closes).
+
 ## Project structure
 
 ```

@@ -26,6 +26,9 @@ import { ImeTrace } from "./imeTrace";
 import { shouldDetachWebgl } from "./webglPolicy";
 import { shouldDeferRebuild } from "./rebuildDefer";
 import { buildTerminalOptions } from "./terminalOptions";
+import { SearchAddon } from "@xterm/addon-search";
+import { FindBar } from "./findBar";
+import { Osc99Assembler, parseOsc777, parseOsc9, type AttentionSignal } from "./attention";
 import { DECRQM_ANSI, DECRQM_DEC, decrqmMode, decrqmReply } from "./decrqm";
 import { reapParamsFor } from "./persistence";
 import { blocksMobileGesture, MobileKeyState, type MobileModifier, type MobileModifiers } from "./mobileKeys";
@@ -158,6 +161,9 @@ export interface PaneCallbacks {
   onStateChange?: (sessionId: string, state: PaneLifecycleState) => void;
   onCloseDelayed?: (sessionId: string) => void;
   isActive?: () => boolean;
+  /** A program in this pane asked for the person (OSC 9/777/99 notification or
+   *  BEL). The layout decides whether that marks the pane (see attention.ts). */
+  onAttention?: (sessionId: string, signal: AttentionSignal) => void;
 }
 
 /**
@@ -179,6 +185,12 @@ export class Pane {
   private readonly spawnConfig: SpawnConfig;
   private readonly observer: ResizeObserver;
   private readonly onRequestFocus: (sessionId: string) => void;
+  private readonly onAttention: ((sessionId: string, signal: AttentionSignal) => void) | undefined;
+  /** Joins chunked kitty notifications; lives on the pane so a rebuild keeps it. */
+  private readonly osc99 = new Osc99Assembler();
+  /** Rebuilt with the terminal (buildTerminal); the bar is created on first use. */
+  private search!: SearchAddon;
+  private findBar: FindBar | null = null;
   private readonly backend: PaneBackend;
   private readonly hasInjectedBackend: boolean;
   private readonly isActive: () => boolean;
@@ -295,6 +307,7 @@ export class Pane {
     this.container = container;
     this.spawnConfig = spawn;
     this.onRequestFocus = callbacks.onRequestFocus;
+    this.onAttention = callbacks.onAttention;
     this.hasInjectedBackend = opts.backend !== undefined;
     this.backend = opts.backend ?? {
       spawn: async (config, onEvent) => {
@@ -410,6 +423,11 @@ export class Pane {
 
     this.fit = new FitAddon();
     term.loadAddon(this.fit);
+    this.search = new SearchAddon();
+    term.loadAddon(this.search);
+    this.search.onDidChangeResults(({ resultIndex, resultCount }) =>
+      this.findBar?.showResults(resultIndex, resultCount),
+    );
     term.open(this.container);
     // Commit IME syllables from `compositionend.data`, synchronously and in
     // order, instead of xterm's timer-based textarea diff, which drops Hangul
@@ -443,6 +461,19 @@ export class Pane {
     };
     term.parser.registerCsiHandler(DECRQM_ANSI, (p) => replyDecrqm(p, true));
     term.parser.registerCsiHandler(DECRQM_DEC, (p) => replyDecrqm(p, false));
+
+    // Agent attention: terminal notifications and BEL. xterm has no handler of
+    // its own for OSC 9/777/99, so consuming them changes nothing on screen.
+    // Re-registered per buildTerminal (fresh parser).
+    const raise = (signal: AttentionSignal | null): boolean => {
+      if (signal) this.onAttention?.(this.sessionId, signal);
+      return true;
+    };
+    term.parser.registerOscHandler(9, (data) => raise(parseOsc9(data)));
+    term.parser.registerOscHandler(777, (data) => raise(parseOsc777(data)));
+    term.parser.registerOscHandler(99, (data) => raise(this.osc99.feed(data)));
+    term.onBell(() => raise({ source: "bell", message: "" }));
+    this.findBar?.refresh(); // a rebuild dropped the old highlights
 
     // Input: UTF-8 keystrokes. Traced so the dump shows what actually reached
     // the PTY next to the composition events that produced it — the only way to
@@ -1402,6 +1433,26 @@ export class Pane {
     this.term.focus();
   }
 
+  /** Open (or re-focus) the find bar, seeded with a one-line selection. */
+  openFind(): void {
+    if (this.disposed) return;
+    const decorations = {
+      matchBackground: "#5a4a1a",
+      matchOverviewRuler: "#d29922",
+      activeMatchBackground: "#b07d1a",
+      activeMatchColorOverviewRuler: "#e3b341",
+    };
+    this.findBar ??= new FindBar(this.container, {
+      findNext: (query, opts) => this.search.findNext(query, { ...opts, decorations }),
+      findPrevious: (query, opts) => this.search.findPrevious(query, { ...opts, decorations }),
+      clear: () => this.search.clearDecorations(),
+      focusTerminal: () => {
+        if (!this.disposed && this.isActive()) this.term.focus();
+      },
+    });
+    this.findBar.open(this.term.getSelection());
+  }
+
   /** The spawn config this pane was created with (read-only). Lets the file
    *  panel discover whether the focused pane is an ssh session + its params. */
   get config(): SpawnConfig {
@@ -1478,6 +1529,8 @@ export class Pane {
     this.disposeGestureWatch?.();
     this.disposeGestureWatch = null;
     this.closeCopyDialog?.();
+    this.findBar?.dispose();
+    this.findBar = null;
     this.clipboardStatus?.remove();
     if (this.clipboardStatusTimer !== null) window.clearTimeout(this.clipboardStatusTimer);
     if (this.watchdog !== null) {
