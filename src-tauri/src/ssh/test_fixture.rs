@@ -354,6 +354,29 @@ use russh_sftp::protocol::{
 /// The SFTP home directory clients see (`realpath(".")`).
 pub const SFTP_HOME: &str = "/home";
 
+/// On-disk form of one remote name component. A POSIX server allows `\` and
+/// `:` in a name, but on Windows they are a path separator and an NTFS
+/// alternate-data-stream marker, so a fixture that stored them verbatim could
+/// not hold such a name at all there. Escaping them (and `%`) keeps the
+/// fixture's listing identical on every OS.
+pub fn sftp_disk_name(name: &str) -> String {
+    name.replace('%', "%25").replace('\\', "%5C").replace(':', "%3A")
+}
+
+/// Inverse of [`sftp_disk_name`].
+pub fn sftp_remote_name(disk: &str) -> String {
+    disk.replace("%3A", ":").replace("%5C", "\\").replace("%25", "%")
+}
+
+/// The real path under `root` for a virtual absolute path (components escaped).
+pub fn sftp_disk_path(root: &std::path::Path, virtual_path: &str) -> std::path::PathBuf {
+    let mut real = root.to_path_buf();
+    for part in virtual_path.split('/').filter(|p| !p.is_empty()) {
+        real.push(sftp_disk_name(part));
+    }
+    real
+}
+
 enum OpenHandle {
     File(std::fs::File),
     Dir(Option<Vec<SftpFile>>),
@@ -399,8 +422,7 @@ impl FsSftp {
     }
 
     fn real(&self, path: &str) -> std::path::PathBuf {
-        let v = Self::virtual_path(path);
-        self.root.join(v.trim_start_matches('/'))
+        sftp_disk_path(&self.root, &Self::virtual_path(path))
     }
 
     fn attrs(meta: &std::fs::Metadata) -> FileAttributes {
@@ -521,7 +543,7 @@ impl russh_sftp::server::Handler for FsSftp {
             let entry = entry.map_err(io_status)?;
             let meta = entry.metadata().map_err(io_status)?;
             files.push(SftpFile::new(
-                entry.file_name().to_string_lossy().into_owned(),
+                sftp_remote_name(&entry.file_name().to_string_lossy()),
                 Self::attrs(&meta),
             ));
         }
@@ -579,5 +601,19 @@ impl russh_sftp::server::Handler for FsSftp {
     async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
         std::fs::remove_file(self.real(&filename)).map_err(io_status)?;
         Ok(Self::ok(id))
+    }
+}
+
+#[cfg(test)]
+mod sftp_name_tests {
+    use super::*;
+
+    #[test]
+    fn disk_names_round_trip_and_are_windows_safe() {
+        for name in ["ok.txt", "..\\evil.txt", "C:evil.txt", "100%", "%5C", "a%3A:b"] {
+            let disk = sftp_disk_name(name);
+            assert!(!disk.contains(['\\', ':']), "{disk}");
+            assert_eq!(sftp_remote_name(&disk), name);
+        }
     }
 }

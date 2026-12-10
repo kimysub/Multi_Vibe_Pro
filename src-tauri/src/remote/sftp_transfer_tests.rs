@@ -28,9 +28,10 @@ impl Dirs {
     fn local(&self) -> PathBuf {
         self.base.join("local")
     }
-    /// The server's real path for a remote absolute path.
+    /// The server's real path for a remote absolute path (names escaped the
+    /// way the fixture stores them, so `\\` and `:` work on Windows too).
     fn server(&self, remote: &str) -> PathBuf {
-        self.base.join("server").join(remote.trim_start_matches('/'))
+        test_fixture::sftp_disk_path(&self.base.join("server"), remote)
     }
 }
 
@@ -292,6 +293,13 @@ async fn hostile_remote_names_never_leave_the_destination_folder() {
     write(&dirs.server("/home/tree/ok.txt"), b"ok");
     write(&dirs.server("/home/tree/..\\evil.txt"), b"evil");
     write(&dirs.server("/home/tree/C:evil.txt"), b"evil");
+    // Precondition: the server really serves both hostile names (on Windows
+    // the fixture can only do so because it escapes them on disk). Without
+    // this, a missing file would make "0 written outside" pass vacuously.
+    let (_, listed) = client.list("/home/tree").await.unwrap();
+    let mut names: Vec<_> = listed.iter().map(|e| e.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["..\\evil.txt", "C:evil.txt", "ok.txt"]);
     let dest = dirs.local().join("dest");
     std::fs::create_dir_all(&dest).unwrap();
     let never = AtomicBool::new(false);
