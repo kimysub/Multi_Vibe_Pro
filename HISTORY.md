@@ -2,6 +2,19 @@
 
 > Dated changelog, newest first.
 
+## 2026-12-10 — Windows CI: SFTP 위험 이름 테스트 실패 원인 수정 (테스트 fixture)
+
+**What:** `hostile_remote_names_never_leave_the_destination_folder`가 Windows에서만 실패(`skipped` 0, 기대 2)하던 문제를
+고쳤습니다. 테스트용 SFTP 서버(`FsSftp`)가 원격 이름을 로컬 디스크에 그대로 저장했는데, Windows에서 `\`는 경로 구분자이고
+`:`는 NTFS 스트림 표시라서 `..\evil.txt`, `C:evil.txt` 파일이 가짜 서버에 아예 생기지 않았습니다. 그래서 건너뛸 대상이
+없었던 것입니다. 이제 fixture가 `%`, `\`, `:`를 디스크에서 이스케이프해 저장하고(`sftp_disk_name`/`sftp_remote_name`),
+테스트는 먼저 서버가 두 이름을 실제로 나열하는지 확인합니다(파일이 없어서 그냥 통과하는 일을 막음).
+
+**Why:** 전송 엔진의 이름 검사(`safe_entry_name`)는 모든 OS에서 두 이름을 거부하고 단위 테스트로도 확인됩니다.
+문제는 Windows에서 테스트가 위험 이름을 재현하지 못한 것이었습니다.
+
+**Evidence:** macOS `cargo test` 201 통과(신규 이름 왕복 테스트 1개). Windows 확인은 UI compatibility 워크플로 결과로 남깁니다.
+
 ## 2026-12-10 — 터미널에 찍힌 파일 경로를 Ctrl/⌘+클릭해서 Files 패널에서 열기 (doriterm 채용 D)
 
 **What:** 에이전트·컴파일러가 출력한 `src/a.ts:12`, `./x.rs:4:2`, `C:\work\x.py(12,5)` 같은 경로에 마우스를

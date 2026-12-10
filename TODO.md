@@ -24,12 +24,11 @@
 
 ## P0 — 2026-12-10 Windows CI: SFTP hostile-name test fails on Windows only
 
-- [ ] `ssh::tests::sftp_transfer_tests::hostile_remote_names_never_leave_the_destination_folder` fails in the
-      "UI compatibility" workflow on windows-latest (`skipped` = 0, expected 2 at
-      `src-tauri/src/remote/sftp_transfer_tests.rs:311`). Already failing at 0b4c6a3 (the transfer merge), before
-      the 2026-12-10 work; passes on macOS. The Windows path guard does not count the two unsafe remote names as
-      skipped — check whether it treats `..\evil`-style names differently on Windows, and whether anything leaks
-      (the later asserts in that test check that). Security-relevant: fix before relying on Download on Windows.
+- [x] Cause: the test FIXTURE, not the engine. `FsSftp` stored remote names verbatim on the local disk; on
+      Windows `\` is a separator and `:` an NTFS stream marker, so `..\evil.txt` / `C:evil.txt` never existed on
+      the fake server and nothing was there to skip. The fixture now escapes `%`, `\`, `:` on disk
+      (`sftp_disk_name`), and the test first asserts the server lists both names. (2026-12-10)
+- [ ] Confirm green on windows-latest (UI compatibility workflow).
 
 ## P1 — 2026-12-10 doriterm 채용: agent attention + notifications + find (`.omc/plans/doriterm-adoption.md`)
 
