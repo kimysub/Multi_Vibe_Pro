@@ -18,6 +18,7 @@
 //   close (confirm)            Ctrl+Alt+W
 //   font increase / decrease   Ctrl+= / Ctrl+-     (clamp 8..28)
 //   font reset                 Ctrl+0
+//   find in terminal            Ctrl+Shift+F
 //   copy selection              Ctrl+Shift+C       (Windows terminal convention;
 //                                                    bare Ctrl+C stays SIGINT)
 //   paste clipboard             Ctrl+Shift+V       (bare Ctrl+V stays 0x16)

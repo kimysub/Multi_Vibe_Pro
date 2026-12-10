@@ -2,6 +2,21 @@
 
 > Dated changelog, newest first.
 
+## 2026-12-10 — PR #6 병합 + 업데이트 서명 키 설정 (issue #7)
+
+**What:** 앱 내 업데이트(#6)가 동작하도록 서명 키 쌍을 새로 만들었습니다. 비밀키는 저장소 밖
+`~/.tauri/multi_vibe_pro.key`(권한 600)에 두고 GitHub secret `TAURI_SIGNING_PRIVATE_KEY`로 등록했고(비밀번호 없음),
+공개키로 `src-tauri/tauri.conf.json`의 `plugins.updater.pubkey`를 교체했습니다. main과 충돌하던 #6을 합쳤습니다.
+충돌 정리: 터미널 검색은 #6 설명대로 하나만 남겼습니다(main의 `findBar.ts` 유지, #6의 `src/term/search.ts`와
+`tests/ui/terminal-search.spec.ts`, 관련 CSS 제거). `lib.rs`에는 notification 플러그인과 updater/process setup을 둘 다,
+`main.ts`의 more 메뉴에는 Notify와 Check for updates를 둘 다 넣었습니다. #6이 올린 Tauri 2.13을 따르고
+`@tauri-apps/api`를 `~2.13.0`으로 맞췄습니다(크레이트 tauri 2.13과 minor 일치 필요).
+
+**Why:** issue #7. 서명 키가 없으면 CI가 서명되지 않은 빌드만 만들고 `latest.json`을 올리지 않습니다.
+
+**Evidence:** `test:unit` 254/254, Playwright Chromium 87/87, `cargo +1.92.0 test` 205 통과, `npx tauri info`에서
+npm·크레이트 버전 일치 확인. Tauri 2.13은 rustc 1.92 이상이 필요해 로컬에 1.92.0 툴체인을 추가했습니다(기본 툴체인은 그대로 1.88).
+
 ## 2026-12-10 — Windows CI: SFTP 위험 이름 테스트 실패 원인 수정 (테스트 fixture)
 
 **What:** `hostile_remote_names_never_leave_the_destination_folder`가 Windows에서만 실패(`skipped` 0, 기대 2)하던 문제를

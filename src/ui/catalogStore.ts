@@ -33,6 +33,9 @@ export {
   toggleTodo,
   deleteTodo,
   projectTodos,
+  isArchived,
+  archiveProject,
+  restoreProject,
 } from "./projectMutations.ts";
 export type { NewConnectionInput, NewLocalInput, ProjectEdits } from "./projectMutations.ts";
 
@@ -232,7 +235,7 @@ export class CatalogStore {
   deleteProject(id: string): void {
     this.catalog = removeProject(this.catalog, id);
     if (this.selectedId === id) {
-      this.selectedId = this.catalog.projects[0]?.id ?? null;
+      this.selectedId = this.catalog.projects.find((p) => p.archived !== true)?.id ?? null;
     }
     this.save();
   }

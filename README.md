@@ -75,6 +75,36 @@ absolute local roots show Local. Empty, relative, unavailable, or unsupported
 roots show Unknown rather than guessing. These labels describe location type,
 not whether a folder exists or is reachable, and update after root edits.
 
+### Open the project folder
+
+For local projects, the project's `⋯` menu has **Open in Explorer** (Finder on
+macOS) and **Open in VS Code**. Both open the project root. An empty root opens
+the home folder. For a WSL project with a Linux root such as `/home/me/app`,
+both run inside the default WSL distro (`explorer.exe .` / `code .`), so VS Code
+opens through its WSL remote. VS Code is found through `code` on PATH or the
+standard install folders. SSH projects do not show these items yet.
+
+### Archive projects
+
+`⋯` → **Archive** hides a project from the list and keeps only its settings and
+ToDos. Every terminal in it closes first; for SSH projects the persistent tmux
+sessions on the host are deleted, like a delete. Archived projects sit in the
+collapsed **Archived (N)** section at the bottom of the project list, where
+**Restore** brings one back (it reopens with one fresh pane) and **Delete**
+removes it. If the remote cleanup fails, the project stays active and the row
+offers Retry archive or Archive anyway.
+
+### In-app updates
+
+The desktop app checks for a newer build on the first launch of each day
+(about 5 seconds after start) and from **More → Check for updates**. When the
+CI `latest` release has a newer version, the app downloads it, installs it
+(the Windows installer runs in passive mode) and restarts; progress shows in
+the status bar. Builds are signed with the updater key; CI publishes
+`latest.json` only when the `TAURI_SIGNING_PRIVATE_KEY` repository secret is
+set (`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` may be empty). Local builds compare as
+`0.1.0`, which is newer than any CI build `0.1.0-N`, so they never update.
+
 ### Panel shortcuts
 
 - Windows: `Ctrl+Alt+B` toggles Sidebar and `Ctrl+Alt+E` toggles Files.

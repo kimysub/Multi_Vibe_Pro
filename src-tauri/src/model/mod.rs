@@ -74,6 +74,11 @@ pub struct Project {
     /// so catalogs written before W9 (no `todos` key) still load as an empty list.
     #[serde(default)]
     pub todos: Vec<ToDoItem>,
+    /// Archived projects keep only their settings and ToDos: they are hidden
+    /// from the main list and own no panes until restored. `#[serde(default)]`
+    /// so older catalogs load as not archived.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// Pre-local catalogs had no `kind` field; every entry was an SSH connection.

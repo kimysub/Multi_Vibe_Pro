@@ -73,6 +73,7 @@ function snapshot() {
     reconnectBanners: root.querySelectorAll(".reconnect-banner").length,
     projectIds: projectStore?.projects.map((project) => project.id) ?? [],
     selectedProjectId: projectStore?.selectedProjectId ?? null,
+    archivedProjectIds: projectStore?.projects.filter((project) => project.archived === true).map((project) => project.id) ?? [],
     projectDeleteError: sidebarRoot?.querySelector<HTMLElement>("[data-project-delete-error]")?.textContent ?? null,
     retryDeleteVisible: sidebarRoot?.querySelector<HTMLButtonElement>("[data-project-delete-retry]") !== null,
     dialogCount: document.querySelectorAll("dialog").length,
@@ -296,6 +297,10 @@ window.__closeFixture = {
   start, startProjectDelete, startFinalProjectDelete, snapshot, cleanup,
   releaseSpawn: () => spawnGate.release(),
   failEveryReap: () => { reapAlwaysFails = true; },
+  emitOutput: (text: string) => {
+    const emit = events.get(100);
+    emit?.({ kind: "output", data: btoa(text) });
+  },
   releaseClose: () => closeGate.release(),
   splitDuringProjectDelete: () => workstation?.splitHorizontal(),
   emitLateEvents: () => {
@@ -326,6 +331,7 @@ declare global {
       cleanup(): Promise<ReturnType<typeof snapshot>>;
       releaseSpawn(): void;
       failEveryReap(): void;
+      emitOutput(text: string): void;
       releaseClose(): void;
       splitDuringProjectDelete(): void;
       emitLateEvents(): void;

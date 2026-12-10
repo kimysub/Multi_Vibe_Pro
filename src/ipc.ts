@@ -54,6 +54,8 @@ export interface Project {
   focused_session_id?: string | null;
   /** Per-project ToDos. May be absent on catalogs written before W9 (default []). */
   todos?: ToDoItem[];
+  /** Archived: settings only, hidden from the main list, no panes. Absent = false. */
+  archived?: boolean;
 }
 
 /**
@@ -371,6 +373,17 @@ export async function gitPull(target: FileTarget): Promise<string | null> {
 export async function classifyLocalRoot(path: string): Promise<string> {
   if (!isTauriAvailable()) return "unknown";
   return invoke<string>("classify_local_root", { path });
+}
+
+/** Open a LOCAL project's root folder in the OS file manager or VS Code.
+ *  Rejects with a user-facing message (folder missing, VS Code not found…). */
+export async function openProjectRoot(
+  target: "explorer" | "vscode",
+  root: string,
+  shell: string,
+): Promise<void> {
+  if (!isTauriAvailable()) throw new Error("Only available in the desktop app.");
+  await invoke<void>("open_project_root", { target, root, shell });
 }
 
 // ── File-transfer popup (local ↔ SSH over SFTP) ─────────────────────────────

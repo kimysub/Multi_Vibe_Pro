@@ -17,6 +17,7 @@
 #![allow(dead_code)]
 
 mod commands;
+mod open_root;
 mod root_location;
 mod state;
 
@@ -38,10 +39,20 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
+        .setup(|_app| {
+            // In-app update (check / download / install / restart): desktop only.
+            #[cfg(desktop)]
+            {
+                _app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                _app.handle().plugin(tauri_plugin_process::init())?;
+            }
+            Ok(())
+        })
         .manage(AppState::new())
         .manage(remote::sftp_transfer::TransferRegistry::default())
         .invoke_handler(tauri::generate_handler![
             root_location::classify_local_root,
+            open_root::open_project_root,
             commands::spawn,
             commands::write,
             commands::resize,

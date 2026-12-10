@@ -1,7 +1,8 @@
 import type { Catalog, Project } from "../ipc.ts";
 
 export function startupProject(catalog: Catalog): Project | undefined {
-  return catalog.projects.find(project => project.id === catalog.last_project_id) ?? catalog.projects[0];
+  const active = catalog.projects.filter(project => project.archived !== true);
+  return active.find(project => project.id === catalog.last_project_id) ?? active[0];
 }
 
 export function startupFontSize(catalog: Catalog, fallback: number, min: number, max: number): number {

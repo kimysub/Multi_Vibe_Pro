@@ -1287,7 +1287,11 @@ export async function bootstrapCatalog(): Promise<BootstrapResult> {
     fontSize,
     catalog: {
       ...catalog,
-      projects: catalog.projects.length > 0 ? catalog.projects : [freshProject],
+      // All-archived (or empty) catalogs gain one fresh local project so the
+      // workstation always has a usable terminal.
+      projects: catalog.projects.some((p) => p.archived !== true)
+        ? catalog.projects
+        : [...catalog.projects, freshProject],
     },
     project: freshProject,
   };
