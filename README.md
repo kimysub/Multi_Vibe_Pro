@@ -92,6 +92,11 @@ background you also get a desktop notification ("Notify" in the toolbar's more
 menu turns it off). For Claude Code, `claude config set --global
 preferredNotifChannel iterm2` makes it send OSC 9.
 
+Paths printed in a terminal (`src/a.ts:12`, `C:\work\x.py(12,5)`) are links:
+`Ctrl+click` (`Cmd+click` on macOS) opens the file in the Files panel at that
+line. Relative paths resolve against the folder the shell reports (OSC 7 /
+OSC 9;9), else the project folder.
+
 `Ctrl+Shift+F` finds text in the focused terminal's screen and scrollback
 (case-insensitive unless the query has a capital letter; Enter / Shift+Enter
 step, Esc closes).

@@ -22,6 +22,15 @@
   - [ ] **New version line** — when cutting `0.2.x`, bump the base version in `tauri.conf.json` +
     `package.json` (the run-number suffix is appended automatically in CI).
 
+## P0 — 2026-12-10 Windows CI: SFTP hostile-name test fails on Windows only
+
+- [ ] `ssh::tests::sftp_transfer_tests::hostile_remote_names_never_leave_the_destination_folder` fails in the
+      "UI compatibility" workflow on windows-latest (`skipped` = 0, expected 2 at
+      `src-tauri/src/remote/sftp_transfer_tests.rs:311`). Already failing at 0b4c6a3 (the transfer merge), before
+      the 2026-12-10 work; passes on macOS. The Windows path guard does not count the two unsafe remote names as
+      skipped — check whether it treats `..\evil`-style names differently on Windows, and whether anything leaks
+      (the later asserts in that test check that). Security-relevant: fix before relying on Download on Windows.
+
 ## P1 — 2026-12-10 doriterm 채용: agent attention + notifications + find (`.omc/plans/doriterm-adoption.md`)
 
 - [x] A. "needs you" marks from OSC 9/777/99 + BEL, sidebar badge, status bar segment, `Ctrl+Alt+J` jump.
@@ -36,8 +45,11 @@
 - [ ] On-device: Windows toast permission/first-run behaviour of the unsigned build; the toast has no
       click-to-focus yet (plugin limitation on desktop) — decide if that matters.
 - [ ] Playwright WebKit run of `tests/ui/attention-find.spec.ts` (WebKit not installed on the dev box).
-- [ ] D. Clickable file paths in terminal output → editor (needs cwd tracking first: OSC 7 / OSC 9;9 /
-      tmux `#{pane_current_path}`).
+- [x] D. Clickable file paths in terminal output → Files panel at the printed line (Ctrl/Cmd+click);
+      cwd from OSC 7 / OSC 9;9, else the project folder. (2026-12-10)
+- [ ] D follow-ups: a path that wraps across rows is not joined; `~/…` is not resolved (remote home
+      unknown); SSH panes report no cwd through tmux, so relative paths resolve against the project
+      folder — consider tmux `#{pane_current_path}`. On-device: PowerShell/WSL prompts that emit OSC 7/9;9.
 - [ ] E. Hold input while a link is down (≤4 KB / 10 s, then drop with an "unsent" notice) — with W4 reconnect.
 - [ ] F. Per-frame output cap (16 KB/frame) — only after the P0 IME/blackout gates finish (one variable at a time).
 - [ ] G/H. Mobile browse mode + pinch zoom; agent-kind label from the foreground process.

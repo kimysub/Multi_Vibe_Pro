@@ -48,6 +48,7 @@ import { startupProject, startupFontSize } from "./ui/catalogPreferences";
 import { confirmDialog } from "./ui/dialog";
 import type { PaneLifecycleState } from "./term/lifecycle";
 import { AttentionTracker, type AttentionEntry } from "./term/attention";
+import type { PathMatch } from "./term/fileLinks";
 
 /** Gap (points) between tiled panes; also the divider hit/visual band width. */
 const SPACING = 6;
@@ -87,6 +88,8 @@ export interface WorkstationDeps {
   onRequestProject?: (projectId: string) => void;
   /** A pane became newly marked as needing the person (see attention.ts). */
   onAttentionRaised?: (entry: AttentionEntry, projectId: string | null) => void;
+  /** Ctrl/Cmd+click on a file path printed in a pane. */
+  onOpenPath?: (sessionId: string, match: PathMatch) => void;
 }
 
 /**
@@ -139,6 +142,7 @@ export class Workstation {
   private readonly paneBackend: PaneBackend | undefined;
   private readonly onRequestProject: WorkstationDeps["onRequestProject"];
   private readonly onAttentionRaised: WorkstationDeps["onAttentionRaised"];
+  private readonly onOpenPath: WorkstationDeps["onOpenPath"];
   /** Which panes are asking for the person (agent finished / waiting). */
   readonly attention = new AttentionTracker();
 
@@ -182,6 +186,7 @@ export class Workstation {
     this.paneBackend = deps.paneBackend;
     this.onRequestProject = deps.onRequestProject;
     this.onAttentionRaised = deps.onAttentionRaised;
+    this.onOpenPath = deps.onOpenPath;
     this.layout = initialLayout;
     this.root.classList.add("workstation");
 
@@ -268,6 +273,7 @@ export class Workstation {
           const entry = this.attention.get(id);
           if (entry) this.onAttentionRaised?.(entry, this.projectOf(id));
         },
+        onOpenPath: (id, match) => this.onOpenPath?.(id, match),
         onCloseDelayed: (id) => {
           if (!this.panes.has(id)) return;
           this.delayedCloseIds.add(id);

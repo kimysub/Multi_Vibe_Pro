@@ -10,6 +10,8 @@ import { CatalogStore, reconcileArrangementIntoProject } from "./ui/catalogStore
 import { clipboardWriteText } from "./ipc";
 import { FilePanel, type FileContext } from "./filepanel/filePanel";
 import { StatusBar } from "./ui/statusBar";
+import { resolveLinkPath, type PathMatch } from "./term/fileLinks";
+import { isPosixKind } from "./filepanel/target";
 import {
   AttentionNotifier,
   notificationsEnabled,
@@ -136,6 +138,8 @@ async function boot(): Promise<void> {
   };
 
   const attentionNotifier = new AttentionNotifier(tauriNotifyPort());
+  // Bound once the file panel exists (below); a click before that is ignored.
+  let openTerminalLink: ((sessionId: string, match: PathMatch) => void) | null = null;
   const workstation = new Workstation(
     {
       root: center,
@@ -156,6 +160,7 @@ async function boot(): Promise<void> {
       },
       // A pane newly needs the person: tell the OS only when they are in
       // another app (inside the window the ring/badge/status bar say it).
+      onOpenPath: (sessionId, match) => openTerminalLink?.(sessionId, match),
       onAttentionRaised: (entry, projectId) => {
         const projectName = store.projects.find((p) => p.id === projectId)?.name ?? null;
         void attentionNotifier.notify(entry, projectName, {
@@ -326,6 +331,19 @@ async function boot(): Promise<void> {
     onRequestTerminalFocus: () => workstation.paneFor(router.focusedSessionId)?.focus(),
   });
   void filePanel;
+
+  // Ctrl/Cmd+click on a path printed in a terminal: resolve it against the
+  // shell's reported cwd (OSC 7 / 9;9) or else the pane's project folder, show
+  // the Files panel, and open the file there at the printed line.
+  openTerminalLink = (sessionId, match) => {
+    const ctx = resolveContext(sessionId);
+    if (!ctx) return;
+    const base = workstation.paneFor(sessionId)?.cwd ?? ctx.target.cwd;
+    const path = resolveLinkPath(match.path, base, isPosixKind(ctx.target.kind));
+    if (path === null) return;
+    if (filePanelEl.hidden) shellController?.toggleFiles(toolbar.filesToggle);
+    void filePanel.openPath(path, match.line);
+  };
 
   // ── GPU rendering escape hatch ────────────────────────────────────────────
   // A user-flippable switch between the WebGL renderer (default) and xterm's DOM

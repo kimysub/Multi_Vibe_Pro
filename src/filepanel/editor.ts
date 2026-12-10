@@ -15,7 +15,7 @@
 // unifiedMergeView) because the backend hands us the already-computed unified diff
 // string, not the two file revisions unifiedMergeView would need to recompute.
 
-import { EditorState, type Extension, RangeSetBuilder, Compartment } from "@codemirror/state";
+import { EditorState, type Extension, RangeSetBuilder, Compartment, StateEffect } from "@codemirror/state";
 import {
   EditorView,
   lineNumbers,
@@ -55,6 +55,8 @@ const baseTheme = EditorView.theme(
     ".cm-diff-del": { backgroundColor: "rgba(248, 81, 73, 0.18)" },
     ".cm-diff-hunk": { backgroundColor: "rgba(56, 139, 253, 0.18)", color: "#79c0ff" },
     ".cm-diff-meta": { color: "#8a8a8a" },
+    // The line a terminal file link pointed at (`path:line`).
+    ".cm-target-line": { backgroundColor: "rgba(210, 153, 34, 0.22)" },
   },
   { dark: true },
 );
@@ -78,6 +80,7 @@ export function createReadOnlyEditor(
   parent: HTMLElement,
   content: string,
   path: string,
+  line?: number,
 ): EditorHandle {
   // A compartment lets us slot the grammar in once its dynamic chunk resolves
   // (the editor renders as plain text immediately, then upgrades to highlighting).
@@ -90,6 +93,19 @@ export function createReadOnlyEditor(
       extensions: [readOnlyBase(), language.of([])],
     }),
   });
+  if (line !== undefined && line >= 1) {
+    // Highlight and centre the target line (clamped to the document).
+    const target = view.state.doc.line(Math.min(line, view.state.doc.lines));
+    const builder = new RangeSetBuilder<Decoration>();
+    builder.add(target.from, target.from, Decoration.line({ class: "cm-target-line" }));
+    const marks = builder.finish();
+    view.dispatch({
+      effects: [
+        StateEffect.appendConfig.of(EditorView.decorations.of(marks)),
+        EditorView.scrollIntoView(target.from, { y: "center" }),
+      ],
+    });
+  }
   void loadLanguageExtension(path).then((ext) => {
     if (destroyed || ext === null) return;
     view.dispatch({ effects: language.reconfigure(ext) });
