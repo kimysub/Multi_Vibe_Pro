@@ -20,6 +20,8 @@ interface UiHarnessOptions {
     readonly reason: "corrupt" | "unreadable";
     readonly catalogPath: string;
   };
+  /** Version the mocked updater reports as available; none when omitted. */
+  readonly availableUpdate?: string;
 }
 
 export interface UiApp {
@@ -58,6 +60,7 @@ function createUiApp(page: Page): UiApp {
         catalog,
         delayFirstSpawn: options.delayFirstSpawn ?? false,
         loadRecovery: options.loadRecovery ?? null,
+        availableUpdate: options.availableUpdate ?? null,
       });
       await page.goto("/");
       await expect(page.locator("#shell")).toBeVisible();
@@ -85,6 +88,7 @@ function installTauriHarness(options: {
   readonly catalog: TestCatalog;
   readonly delayFirstSpawn: boolean;
   readonly loadRecovery: { readonly reason: "corrupt" | "unreadable"; readonly catalogPath: string } | null;
+  readonly availableUpdate: string | null;
 }): void {
   type Callback = (payload: { readonly index: number; readonly message: unknown }) => void;
   type Deferred = { readonly resolve: () => void };
@@ -165,6 +169,9 @@ function installTauriHarness(options: {
       }
       liveBackendIds.delete(id);
       return null;
+    }
+    if (command === "plugin:updater|check" && options.availableUpdate !== null) {
+      return { rid: 1, currentVersion: "0.0.0", version: options.availableUpdate, rawJson: {} };
     }
     if (command === "classify_local_root") {
       const path = String(args.path);

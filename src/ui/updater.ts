@@ -1,7 +1,9 @@
 // In-app updates: checked automatically on the first launch of each day, or on
 // demand from the "Check for updates" button. When a newer signed build is
-// published (the CI `latest` release's latest.json), it is downloaded and
-// installed without further prompts, then the app restarts.
+// published (the CI `latest` release's latest.json), the user is asked whether
+// to install it now, because installing closes the app and every terminal in
+// it. On "Install now" it is downloaded and installed, then the app restarts;
+// on "Later" nothing is downloaded and the next check asks again.
 
 import { check, type DownloadEvent, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -31,6 +33,8 @@ export function progressPercent(downloaded: number, total: number | undefined): 
 export interface UpdaterDeps {
   check: () => Promise<Update | null>;
   relaunch: () => Promise<void>;
+  /** Ask before installing `version`; false postpones (nothing is downloaded). */
+  confirmInstall: (version: string) => Promise<boolean>;
   storage: Pick<Storage, "getItem" | "setItem">;
   now: () => Date;
   available: () => boolean;
@@ -39,6 +43,14 @@ export interface UpdaterDeps {
 const defaultDeps = (): UpdaterDeps => ({
   check: () => check(),
   relaunch: () => relaunch(),
+  // Loaded on demand: the dialog module pulls in CSS, which only the app bundle can import.
+  confirmInstall: async (version) =>
+    (await import("./dialog.ts")).confirmDialog({
+      title: "Update available",
+      message: `Multi Vibe Pro ${version} is available. Download and install it now? The app will close, so running terminals end, and it restarts when the install finishes.`,
+      confirmLabel: "Install now",
+      cancelLabel: "Later",
+    }),
   storage: window.localStorage,
   now: () => new Date(),
   available: isTauriAvailable,
@@ -71,7 +83,7 @@ export class UpdateController {
     await this.run(false);
   }
 
-  /** Check, then download + install + restart when a newer build exists. */
+  /** Check, then ask, and download + install + restart only when the user agrees. */
   async run(manual: boolean): Promise<void> {
     if (this.running || !this.deps.available()) return;
     this.running = true;
@@ -83,6 +95,10 @@ export class UpdateController {
       if (!update) {
         if (manual) this.show("Multi Vibe Pro is up to date.", 4000);
         else this.hide();
+        return;
+      }
+      if (!(await this.deps.confirmInstall(update.version))) {
+        this.show(`Update ${update.version} is available. Use "Check for updates" to install it.`, 8000);
         return;
       }
       await this.install(update);
