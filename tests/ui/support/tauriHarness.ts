@@ -108,6 +108,7 @@ function installTauriHarness(options: {
   let callbackId = 1;
   let backendId = 100;
   let delayNextClose = false;
+  let lastClipboardText: string | null = null;
   let delayNextSpawn = options.delayFirstSpawn;
   const channelId = (value: unknown): number => {
     if (!isRecord(value) || typeof value.id !== "number") {
@@ -122,6 +123,9 @@ function installTauriHarness(options: {
       ? args.allowRecoveryOverwrite
       : null;
     invokes.push({ command, id, allowRecoveryOverwrite });
+    if (command === "plugin:clipboard-manager|write_text" && typeof args.text === "string") {
+      lastClipboardText = args.text;
+    }
     if (command === "load_catalog") {
       if (options.loadRecovery !== null) {
         return {
@@ -194,6 +198,7 @@ function installTauriHarness(options: {
       invokes: structuredClone(invokes),
       liveBackendIds: [...liveBackendIds],
     }),
+    clipboardText: () => lastClipboardText,
     queueCloseFailure(message: string) {
       closeFailures.push(message);
     },
@@ -234,6 +239,8 @@ declare global {
     };
     __uiHarness: {
       readonly snapshot: () => HarnessSnapshot;
+      /** The text the app last wrote to the clipboard, or null. */
+      readonly clipboardText: () => string | null;
       readonly queueCloseFailure: (message: string) => void;
       readonly queueCloseDelay: () => void;
       readonly finishDelayedClose: () => void;
