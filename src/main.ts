@@ -392,7 +392,7 @@ async function boot(): Promise<void> {
   updateButton.type = "button";
   updateButton.className = "toolbar-button update-check";
   updateButton.textContent = "Check for updates";
-  updateButton.title = "Check for a newer build, then download, install and restart";
+  updateButton.title = "Check for a newer build; you are asked before it downloads, installs and restarts";
   toolbar.moreContent.append(updateButton);
   const updateNotice = document.createElement("span");
   updateNotice.className = "status-segment update-notice";

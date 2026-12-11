@@ -29,6 +29,7 @@ function deps(over: Partial<UpdaterDeps> = {}) {
     relaunches: 0,
     check: async () => { d.checks++; return null; },
     relaunch: async () => { d.relaunches++; },
+    confirmInstall: async () => true,
     storage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); } },
     now: () => new Date(2026, 11, 10, 9, 0),
     available: () => true,
@@ -74,9 +75,14 @@ test("a found update downloads, installs and relaunches with progress", async ()
       seen.push(notice.textContent);
     },
   };
-  const d = deps({ check: async () => update as never });
+  const asked: string[] = [];
+  const d = deps({
+    check: async () => update as never,
+    confirmInstall: async (version) => { asked.push(version); return true; },
+  });
   const c = new UpdateController(fakeEl() as never, notice as never, d);
   await c.run(true);
+  assert.deepEqual(asked, ["0.1.0-50"]);
   assert.deepEqual(seen, ["Updating to 0.1.0-50… 40%", "Installing 0.1.0-50. The app will restart."]);
   assert.equal(d.relaunches, 1);
 });
@@ -87,4 +93,23 @@ test("nothing runs outside the desktop app", async () => {
   await c.autoCheck();
   await c.run(true);
   assert.equal(d.checks, 0);
+});
+
+test("a found update is not downloaded when the user chooses to wait", async () => {
+  for (const manual of [true, false]) {
+    const notice = fakeEl();
+    const button = fakeEl();
+    let downloads = 0;
+    const update = { version: "0.2.1-3", async downloadAndInstall() { downloads++; } };
+    const d = deps({ check: async () => update as never, confirmInstall: async () => false });
+    const c = new UpdateController(button as never, notice as never, d);
+    await c.run(manual);
+    assert.equal(downloads, 0);
+    assert.equal(d.relaunches, 0);
+    assert.equal(notice.hidden, false);
+    assert.match(notice.textContent, /0\.2\.1-3 is available/);
+    assert.equal(button.disabled, false);
+    // Postponing is not a failed check: the daily auto check stays quiet until tomorrow.
+    assert.equal(d.storage.getItem(LAST_CHECK_KEY), "2026-12-10");
+  }
 });
