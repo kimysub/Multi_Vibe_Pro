@@ -2,6 +2,24 @@
 
 > Dated changelog, newest first.
 
+## 2026-12-11 — 터미널 잔상 위험 줄이기 + 버전 0.2.0
+
+**What:** 터미널에 지워지지 않은 글자가 남는다는 제보를 조사해 두 가지를 고쳤습니다.
+(1) `@xterm/addon-unicode11`을 넣어 셀 폭을 Unicode 11 표로 계산합니다. xterm 기본 표(Unicode 6)는 이모지를 1칸으로
+세는데 ConPTY, tmux, 에이전트 CLI는 2칸으로 배치합니다. 그래서 이모지가 있는 줄을 다시 그릴 때 한 칸씩 어긋나
+예전 글자가 남았습니다. (2) Windows의 로컬 패널에 xterm `windowsPty` 힌트를 줍니다(`src/term/windowsPty.ts`).
+Windows 세대는 WebView2의 User-Agent Client Hints(`platformVersion`)로 읽고, 알 수 없는 호스트와 SSH 패널은
+xterm 기본값 그대로 둡니다. ⇅ 진단 덤프에 `unicode`, `windowsPty` 항목을 추가했습니다.
+기준 버전을 0.1.0에서 0.2.0으로 올렸습니다.
+
+**Why:** (1)은 xterm 6.0.0 단독 환경에서 재현했습니다(`ab✅✅✅ done!` 위에 `ok`를 덮어쓰면 `don`이 남음).
+(2)는 재현하지 못했지만 xterm 문서가 ConPTY 뒤에서는 이 힌트를 주도록 안내하고, Windows 11에서는 동작이 달라지지
+않습니다. Windows 10에서는 로컬 패널의 줄 재배치를 xterm이 하지 않고 ConPTY에 맡깁니다.
+
+**Evidence:** `test:unit` 260 통과(신규 `tests/windowsPty.test.ts` 7개), Playwright Chromium 92/92(신규
+`tests/ui/emoji-width.spec.ts` 5개, 수정 전에는 이모지 4개가 실패), `npm run build` 통과. WebKit UI 테스트와
+Windows 실기 확인은 이 작업 환경에서 하지 못했습니다. 실제 앱에서 힌트가 적용됐는지는 ⇅ 덤프의 `windowsPty`로 확인합니다.
+
 ## 2026-12-10 — PR #6 병합 + 업데이트 서명 키 설정 (issue #7)
 
 **What:** 앱 내 업데이트(#6)가 동작하도록 서명 키 쌍을 새로 만들었습니다. 비밀키는 저장소 밖

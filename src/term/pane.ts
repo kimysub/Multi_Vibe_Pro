@@ -27,6 +27,8 @@ import { shouldDetachWebgl } from "./webglPolicy";
 import { shouldDeferRebuild } from "./rebuildDefer";
 import { buildTerminalOptions } from "./terminalOptions";
 import { SearchAddon } from "@xterm/addon-search";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { detectWindowsBuild, windowsPtyFor, type ClientHintsSource } from "./windowsPty";
 import { FindBar } from "./findBar";
 import { cellRange, findPathLinks, parseCwdOsc, rowText, type CellInfo, type PathMatch } from "./fileLinks";
 import { Osc99Assembler, parseOsc777, parseOsc9, type AttentionSignal } from "./attention";
@@ -436,6 +438,14 @@ export class Pane {
     term.loadAddon(this.fit);
     this.search = new SearchAddon();
     term.loadAddon(this.search);
+    // Count cell widths the way the programs printing into this pane do. xterm's
+    // built-in table is Unicode 6, where every emoji is ONE cell; ConPTY, tmux
+    // and the agent CLIs lay them out as TWO. With the tables disagreeing, each
+    // redraw of a line holding an emoji lands a cell short and the old text
+    // stays on screen. Re-applied on every rebuild (fresh Terminal).
+    term.loadAddon(new Unicode11Addon());
+    term.unicode.activeVersion = "11";
+    this.applyWindowsPty(term);
     this.search.onDidChangeResults(({ resultIndex, resultCount }) =>
       this.findBar?.showResults(resultIndex, resultCount),
     );
@@ -537,6 +547,20 @@ export class Pane {
 
     term.textarea?.addEventListener("focus", () => this.onRequestFocus(this.sessionId));
     this.traceImeEvents(term);
+  }
+
+  /** Tell xterm when this pane runs behind Windows ConPTY (see windowsPty.ts).
+   *  The host build is read once per app run and arrives asynchronously, so the
+   *  first terminal built gets the hint a moment after it opens — before any
+   *  resize that the hint governs. A no-op off Windows and for ssh panes. */
+  private applyWindowsPty(term: Terminal): void {
+    void windowsBuild.then((build) => {
+      // A rebuild may have replaced `term` while the answer was in flight; the
+      // replacement applied its own hint.
+      if (this.disposed || this.term !== term) return;
+      const hint = windowsPtyFor(this.spawnConfig.kind, build);
+      if (hint) term.options.windowsPty = hint;
+    });
   }
 
   /** Load the WebGL renderer onto `term`, with the two independent context-loss
@@ -1121,6 +1145,11 @@ export class Pane {
       msSinceLastRender: this.lastRenderAt ? now - this.lastRenderAt : null,
       msSinceLastParsed: this.lastParsedAt ? now - this.lastParsedAt : null,
       fontFamily: this.term.options.fontFamily,
+      // Cell-width table in use, and the ConPTY hint if one applies: the two
+      // settings that decide whether this pane and the program printing into
+      // it agree on where text sits.
+      unicode: this.term.unicode.activeVersion,
+      windowsPty: this.term.options.windowsPty ?? null,
       // ── Windows-only forensics (the dev box is macOS; this dump is the ONLY
       // evidence channel for the black-window and Hangul-alignment reports) ──
       layout: this.layoutSnapshot(),
@@ -1628,6 +1657,12 @@ export class Pane {
     }
   }
 }
+
+/** The host's Windows build (null off Windows or when unknown), read once. */
+const windowsBuild: Promise<number | null> = detectWindowsBuild(
+  // lib.dom has no `userAgentData` yet; the module reads it defensively.
+  typeof navigator === "undefined" ? undefined : (navigator as ClientHintsSource),
+);
 
 // ── App-wide WebGL context-loss escalation ───────────────────────────────────
 // WebView2 runs ONE GPU process for the whole webview. When a context is lost —
