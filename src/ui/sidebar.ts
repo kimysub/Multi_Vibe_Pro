@@ -13,7 +13,7 @@
 
 import type { Project } from "../ipc";
 import { classifyLocalRoot, openProjectRoot } from "../ipc";
-import { resolveRootKind, ROOT_LABELS, type RootKind } from "./projectRootKind.ts";
+import { knownRootKind, resolveRootKind, ROOT_LABELS, type RootKind } from "./projectRootKind.ts";
 import type { LocalSpawnExtras, SshSpawnExtras } from "../ipc";
 import type { SpawnConfig, SshAuth } from "../term/pane";
 import { CompositionGuard } from "../keyboard.ts";
@@ -752,24 +752,30 @@ export class Sidebar {
     // rows stay inert. Do not re-add `item.draggable` here.
     const button = el("button", "project-button");
     const heading = el("span", "project-heading");
-    const badge = el("span", "project-root-kind", "…");
-    badge.dataset.kind = "unknown";
+    const badge = el("span", "project-root-kind");
     const rootPath = project.root_directory || "(default working directory)";
-    badge.title = `Root location: checking\n${rootPath}`;
-    badge.setAttribute("aria-label", "Root location: checking");
     const attention = el("span", "project-attention");
     attention.dataset.projectId = project.id;
     this.showAttention(attention, this.workstation.attentionByProject?.().get(project.id) ?? 0);
     heading.append(badge, el("span", "project-name", project.name), attention);
     button.append(heading);
-    const showKind = (kind: RootKind): void => {
-      badge.textContent = ROOT_LABELS[kind];
-      badge.dataset.kind = kind;
-      badge.title = `Root location: ${ROOT_LABELS[kind]}\n${rootPath}`;
-      badge.setAttribute("aria-label", `Root location: ${ROOT_LABELS[kind]}`);
+    const showKind = (kind: RootKind | undefined): void => {
+      const label = kind === undefined ? "checking" : ROOT_LABELS[kind];
+      badge.textContent = kind === undefined ? "…" : label;
+      badge.dataset.kind = kind ?? "unknown";
+      badge.title = `Root location: ${label}\n${rootPath}`;
+      badge.setAttribute("aria-label", `Root location: ${label}`);
     };
+    // Start from the kind already resolved for this root: every render rebuilds
+    // the row, and a badge that reset to "…" until the host answered again made
+    // the row flicker on each project switch. Still ask again (a drive mapping
+    // can change), but touch the badge only when the answer differs.
+    const shown = knownRootKind(project);
+    showKind(shown);
     // Update only this render's element, never a replacement for an edited root.
-    void resolveRootKind(project, classifyLocalRoot).then(showKind);
+    void resolveRootKind(project, classifyLocalRoot).then((kind) => {
+      if (kind !== shown) showKind(kind);
+    });
     const meta =
       project.kind === "local" || !project.host
         ? this.localMeta(project)
